@@ -494,8 +494,8 @@ dialog::backdrop { background: #00000070; }
 }
 
 .board-account {
-  display: flex;
-  align-items: center;
+  display: block;
+  align-self: center;
   min-width: 0;
   padding: 6px 8px 6px 0;
   overflow: hidden;
@@ -1481,3 +1481,12 @@ span.reset-soon { display: inline-block; border-radius: 4px; color: var(--accent
   .reset-credit-number { font-size: 11px; }
   .reset-credit-pagination button { min-width: 44px; min-height: 44px; }
 }
+
+/* Polish: actionable signed-out rows, compact single reset credit, quieter empty forecasts. */
+.strip-action { color: var(--accent); font-family: var(--font-ui); font-weight: 600; text-decoration: none; }
+.strip-action:hover { text-decoration: underline; }
+.strip-row.muted .strip-action { opacity: 1; }
+.reset-credit-stack[data-credit-count="1"] .reset-credit-deck > .reset-credit-card { min-height: 0; padding-right: 9px; cursor: default; }
+.reset-credit-stack[data-credit-count="1"] .reset-credit-number { display: none; }
+.outlook-card .outlook-pending { margin: 0; color: var(--muted); }
+.lg.missed { background: transparent; border: 1px dashed var(--line-strong); }

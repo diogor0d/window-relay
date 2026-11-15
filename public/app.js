@@ -132,14 +132,23 @@ function formatRun(run) {
     return "None";
   }
   const labels = { inProgress: "Running", completed: "Completed", failed: "Failed", skipped: "Skipped", skipped_active_turn: "Skipped · turn already running", interrupted: "Interrupted" };
-  return `${labels[run.status] || run.status || "Unknown"} · ${new Date(run.ts).toLocaleString()}`;
+  return `${labels[run.status] || run.status || "Unknown"} · ${formatDateTime(run.ts)}`;
+}
+
+// One readable, 24-hour date format for every timestamp in the UI.
+const DATE_TIME_FORMAT = new Intl.DateTimeFormat([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+const DATE_TIME_SECONDS_FORMAT = new Intl.DateTimeFormat([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+function formatDateTime(value, { seconds = false } = {}) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return "Unknown";
+  return (seconds ? DATE_TIME_SECONDS_FORMAT : DATE_TIME_FORMAT).format(date);
 }
 
 function formatUnixSeconds(seconds) {
   if (!Number.isFinite(seconds)) {
     return "Unknown";
   }
-  return new Date(seconds * 1000).toLocaleString();
+  return formatDateTime(seconds * 1000);
 }
 
 function compactText(value, fallback = "None") {
@@ -308,7 +317,7 @@ function setSnapshotMode(snapshot = null) {
   if (snapshot) {
     const savedAt = new Date(snapshot.savedAt);
     $("#snapshotMessage").textContent = Number.isFinite(savedAt.getTime())
-      ? `Saved fleet status from ${savedAt.toLocaleString()}; loading live data.`
+      ? `Saved fleet status from ${formatDateTime(savedAt)}; loading live data.`
       : "Showing saved fleet status while live data loads.";
   }
 }
@@ -484,7 +493,7 @@ function resetCreditStack(credits, accountId, now = Date.now(), context = "overv
   const idPrefix = `${context}-reset-credit-${accountId}`;
   const label = view.count === null ? "Reset credits not reported" : view.count === 0 ? "No reset credits"
     : `${view.count} ${view.expiredCount ? "reported " : ""}reset credit${view.count === 1 ? "" : "s"}`;
-  const readAt = credits.resetCreditsUpdatedAt ? `Count read ${new Date(credits.resetCreditsUpdatedAt).toLocaleString()}.` : "Read time unavailable.";
+  const readAt = credits.resetCreditsUpdatedAt ? `Count read ${formatDateTime(credits.resetCreditsUpdatedAt)}.` : "Read time unavailable.";
   const cards = items.map(item => {
     const knownExpiry = Number.isSafeInteger(item.expiresAt);
     const expiryLabel = knownExpiry ? new Date(item.expiresAt * 1000).toLocaleString([], {
@@ -936,11 +945,11 @@ function renderUsageInspector(model, timeMs, inspectorId, visibleAccounts) {
       : reading.status === "cached" ? "Cached snapshot"
         : reading.status === "unavailable" ? "Unavailable" : hidden ? "Hidden" : "Observed";
     const observedMs = reading.sample && timeMs >= item.observedMs ? item.observedMs : Date.parse(reading.sample?.ts || "");
-    const observed = Number.isFinite(observedMs) ? new Date(observedMs).toLocaleString() : "No reading at or before this time";
+    const observed = Number.isFinite(observedMs) ? formatDateTime(observedMs) : "No reading at or before this time";
     const color = USAGE_ACCOUNT_COLORS[item.index % USAGE_ACCOUNT_COLORS.length];
     return `<tr><th><i class="usage-legend" style="--account-color:${color}"></i>${escapeHtml(item.account.label)}</th><td>${Number.isFinite(reading.value) ? `${reading.value}%` : "—"}<small>${escapeHtml(observed)}</small></td><td>${label}${hidden ? " · hidden from chart" : ""}</td></tr>`;
   }).join("");
-  inspector.innerHTML = `<div class="usage-inspector-heading"><strong>${escapeHtml(new Date(timeMs).toLocaleString())}</strong><small>${escapeHtml(model.key === "fiveHourUsed" ? "5-hour" : "Weekly")} remaining across all accounts</small></div><table><thead><tr><th>Account</th><th>Remaining · recorded at</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
+  inspector.innerHTML = `<div class="usage-inspector-heading"><strong>${escapeHtml(formatDateTime(timeMs))}</strong><small>${escapeHtml(model.key === "fiveHourUsed" ? "5-hour" : "Weekly")} remaining across all accounts</small></div><table><thead><tr><th>Account</th><th>Remaining · recorded at</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 function renderUsageHistory() {
@@ -1077,7 +1086,7 @@ function renderUsageHistory() {
         <th><i class="usage-legend pattern-${index % USAGE_ACCOUNT_DASHES.length}" style="--account-color:${USAGE_ACCOUNT_COLORS[index % USAGE_ACCOUNT_COLORS.length]}"></i>${escapeHtml(account.label)}</th>
         <td>${value("fiveHourUsed")}</td>
         <td>${value("weeklyUsed")}</td>
-        <td>${latest?.ts ? escapeHtml(`${sourceLabel}${new Date(latest.ts).toLocaleString()}`) : state.usageHistoryErrors.has(historyKey) ? "Unavailable" : data?.savedSnapshot ? "Cached snapshot · no reading" : "Waiting"}</td>
+        <td>${latest?.ts ? escapeHtml(`${sourceLabel}${formatDateTime(latest.ts)}`) : state.usageHistoryErrors.has(historyKey) ? "Unavailable" : data?.savedSnapshot ? "Cached snapshot · no reading" : "Waiting"}</td>
       </tr>`;
   }).join("");
   const fiveHourInsights = new Map(usageInsightStats(chartModels.fiveHourUsed?.series || [], "fiveHourUsed", startMs, endMs)
@@ -1102,7 +1111,7 @@ function renderUsageHistory() {
       <tbody>${recentChanges.map(({ account, sample }) => `
         <tr>
           <th>${escapeHtml(account.label)}</th>
-          <td><time datetime="${escapeHtml(sample.ts)}">${escapeHtml(new Date(sample.ts).toLocaleString())}</time></td>
+          <td><time datetime="${escapeHtml(sample.ts)}">${escapeHtml(formatDateTime(sample.ts))}</time></td>
           ${["fiveHourUsed", "weeklyUsed"].map((key) => {
             const free = usageFree(sample, key, account.provider);
             return `<td>${Number.isFinite(free) ? `${free}%` : "—"}</td>`;
@@ -1253,7 +1262,7 @@ function updateWindowSummary(dashboard = {}, account = {}) {
   if (isClaude) {
     const { live, observedAt, detail } = account.quotaStatus || {};
     $("#claudeQuotaStatus").textContent = [
-      observedAt ? `${live ? "Last observed" : "Stale · last observed"} ${new Date(observedAt).toLocaleString()}` : "No quota reading yet",
+      observedAt ? `${live ? "Last observed" : "Stale · last observed"} ${formatDateTime(observedAt)}` : "No quota reading yet",
       detail
     ].filter(Boolean).join(" · ");
   }
@@ -1267,7 +1276,7 @@ function updateWindowSummary(dashboard = {}, account = {}) {
     ? formatUnixSeconds(reserve.resetsAt)
     : "Not reported";
   $("#windowResetCredits").textContent = Number.isSafeInteger(resetCredits.resetCreditsAvailable)
-    ? `${resetCredits.resetCreditsAvailable}${resetCredits.resetCreditsUpdatedAt ? ` (read ${new Date(resetCredits.resetCreditsUpdatedAt).toLocaleString()})` : ""}`
+    ? `${resetCredits.resetCreditsAvailable}${resetCredits.resetCreditsUpdatedAt ? ` (read ${formatDateTime(resetCredits.resetCreditsUpdatedAt)})` : ""}`
     : "Not reported";
   $("#windowResetExpiry").textContent = resetCreditExpiry(resetCredits).label;
   const focusedCreditId = $("#accountResetCredits").contains(document.activeElement) ? document.activeElement.id : null;
@@ -2109,7 +2118,7 @@ function renderActivity() {
             <div class="activity-message">${escapeHtml(summary.title || "")}</div>
             ${summary.body ? `<p class="activity-body">${escapeHtml(summary.body)}</p>` : ""}
           </div>
-          <time>${escapeHtml(new Date(event.ts).toLocaleTimeString())}</time>
+          <time>${escapeHtml(new Date(event.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }))}</time>
         </div>
         ${tags ? `<div class="activity-tags">${tags}</div>` : ""}
         ${payload ? `<details class="activity-details"><summary>Details</summary><pre class="activity-payload">${escapeHtml(payload)}</pre></details>` : ""}
@@ -2557,7 +2566,7 @@ function renderFleet() {
   if (Number.isFinite(latestUpdatedAt)) {
     fleetUpdated.dataset.updatedAt = String(latestUpdatedAt);
     fleetUpdated.dateTime = new Date(latestUpdatedAt).toISOString();
-    fleetUpdated.title = `Latest live quota reading: ${new Date(latestUpdatedAt).toLocaleString()}`;
+    fleetUpdated.title = `Latest live quota reading: ${formatDateTime(latestUpdatedAt)}`;
   } else {
     delete fleetUpdated.dataset.updatedAt;
     fleetUpdated.removeAttribute("datetime");
@@ -2648,16 +2657,16 @@ function renderFleet() {
         let metaCell = "";
         const labelCell = `
           <span class="strip-label-stack">
-            <span class="strip-label"><a class="account-name-link" href="#account" data-open-account="${escapeHtml(account.id)}">${escapeHtml(account.label)}</a></span>
+            <span class="strip-label"><a class="account-name-link" href="#account" data-open-account="${escapeHtml(account.id)}" title="${escapeHtml(account.label)}">${escapeHtml(account.label)}</a></span>
             <span class="account-row-state">${providerLabel(account)} · ${account.enabled ? "Scheduled sends on" : "Scheduled sends off"}</span>
             ${win?.planType && win.planType !== "unknown" ? `<span class="mini-badge neutral strip-plan">${escapeHtml(win.planType)}</span>` : ""}
           </span>`;
         if (account.auth?.authIssue && !(isClaude && win)) {
           rowClasses += " muted";
-          trackCell = `<span class="strip-note" title="${escapeHtml(account.auth.detail || "Authentication failed")}">authentication issue - re-login from Accounts</span>`;
+          trackCell = `<span class="strip-note" title="${escapeHtml(account.auth.detail || "Authentication failed")}">Authentication issue · <a class="strip-action" href="#account" data-open-account="${escapeHtml(account.id)}">Sign in again</a></span>`;
         } else if (!loggedIn && !(isClaude && win)) {
           rowClasses += " muted";
-          trackCell = '<span class="strip-note">logged out — re-login from Accounts</span>';
+          trackCell = `<span class="strip-note">Logged out · <a class="strip-action" href="#account" data-open-account="${escapeHtml(account.id)}">Sign in</a></span>`;
         } else if (!win) {
           rowClasses += " muted";
           trackCell = `<span class="strip-note">${escapeHtml(account.quotaStatus?.detail || "no reading yet — waiting for a live quota refresh")}</span>`;
@@ -2678,7 +2687,7 @@ function renderFleet() {
           }
           trackCell = `
             <div class="strip-cell">
-              ${isClaude && win.updatedAt ? `<span class="strip-note">${win.stale ? "Stale · " : ""}Observed ${escapeHtml(new Date(win.updatedAt).toLocaleString())}</span>` : ""}
+              ${isClaude && win.updatedAt ? `<span class="strip-note">${win.stale ? "Stale · " : ""}Observed ${escapeHtml(formatDateTime(win.updatedAt))}</span>` : ""}
               ${current ? `
               <div class="strip-track" data-quota-level="${quotaLevel(fresh ? current.free : null)}" role="img" aria-label="${escapeHtml(
                 fresh

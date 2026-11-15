@@ -261,7 +261,7 @@ test("reads reset-credit expiration independently of ordinary quota", () => {
 });
 
 function formatExpectedExpiry(seconds) {
-  return new Date(seconds * 1000).toLocaleString();
+  return new Intl.DateTimeFormat([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(seconds * 1000));
 }
 
 test("keeps all reset-credit rows including non-expiring credits", () => {
