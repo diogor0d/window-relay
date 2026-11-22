@@ -17,8 +17,11 @@ services:
       CLAUDE_QUOTA_VERIFIED_VERSION: ${CLAUDE_QUOTA_VERIFIED_VERSION:-}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
-      # Optional defense in depth when the app is behind Cloudflare Access.
-      # ADMIN_EMAILS: "you@example.com"
+      # Optional defense in depth behind Cloudflare Access; see "Security model" in the README.
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+      ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:-}
+      ACCESS_AUD: ${ACCESS_AUD:-}
+      ACCESS_SERVICE_TOKENS: ${ACCESS_SERVICE_TOKENS:-}
     ports:
       - "127.0.0.1:8787:8080"
     healthcheck:

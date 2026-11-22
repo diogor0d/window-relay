@@ -14,6 +14,7 @@ import { chooseModel, readModelCatalog } from "./models.mjs";
 import { CLAUDE_POLL_MS, CLAUDE_SESSION_ID, ClaudeError, claudeClient } from "./claude-client.mjs";
 import { bindMetricsIdentity, buildUsageMetrics, emptyMetrics, normalizeBilling, normalizeExtraUsage, normalizeMetrics, recordQuotaObservations, updateBilling } from "./usage-metrics.mjs";
 import { createMetricsCollector } from "./metrics-collector.mjs";
+import { createAccessGate, readAccessConfig } from "./access-auth.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, "..");
@@ -2111,27 +2112,8 @@ async function refreshDueClaudeAccounts() {
   if (results.some(({ rateLimits }) => rateLimits !== "skipped")) broadcast("status", { ts: nowIso() });
 }
 
-function parseAdminEmails() {
-  return (process.env.ADMIN_EMAILS || "")
-    .split(",")
-    .map((email) => email.trim().toLowerCase())
-    .filter(Boolean);
-}
-
-function getHeader(req, name) {
-  return req.headers[name.toLowerCase()];
-}
-
-function isAuthorized(req) {
-  const allowed = parseAdminEmails();
-  if (allowed.length === 0) {
-    return true;
-  }
-  const email = String(getHeader(req, "cf-access-authenticated-user-email") || getHeader(req, "x-authenticated-user-email") || "")
-    .trim()
-    .toLowerCase();
-  return allowed.includes(email);
-}
+// Throws on a half-configured verifier, so a bad deployment stops at startup instead of serving unprotected.
+const isAuthorized = createAccessGate(readAccessConfig(process.env));
 
 function sendJson(res, statusCode, body) {
   res.writeHead(statusCode, {
@@ -2434,7 +2416,7 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok: true, ts: nowIso() });
   }
 
-  if (!isAuthorized(req)) {
+  if (!(await isAuthorized(req.headers))) {
     return sendError(res, 403, "Forbidden");
   }
 

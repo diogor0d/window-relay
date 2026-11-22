@@ -168,9 +168,11 @@ WindowRelay is a **private admin app** with access to your Codex and Claude Code
 - Bind the port to localhost, or to your LAN only if that network is trusted.
 - Put it behind **Cloudflare Tunnel + Cloudflare Access**.
 - Set `ADMIN_EMAILS` so the backend only accepts requests carrying a matching Access-authenticated email header. This is defense in depth — if the app is directly exposed, those headers can be spoofed.
+- Set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` to make the backend verify the signed Access token (`Cf-Access-Jwt-Assertion`) on every API request instead of trusting that header: signature against the team's published keys, issuer, audience and expiry. `ADMIN_EMAILS` is then compared with the e-mail inside the token. A request that did not come through your Access application is refused even if it reaches the port. The backend fetches the signing keys from `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, so it needs outbound HTTPS to that host.
+- Non-browser clients authenticate with an Access **service token**. Add a *Service Auth* policy for the token to the Access application, then list the token's Client ID in `ACCESS_SERVICE_TOKENS`. Service tokens are accepted only with token verification on and only when listed; a listed token has the same full API access as an admin.
 - State-changing API requests must be same-origin: the backend rejects them when the browser reports another site (`Sec-Fetch-Site`, or a mismatched `Origin`), so a page on another domain cannot drive the console through your Access session. Non-browser clients that send neither header are unaffected.
 - Pages are served with a Content Security Policy that only allows same-origin scripts, plus `nosniff` and frame denial.
-- `GET /api/health` answers without an Access identity so container health checks work when `ADMIN_EMAILS` is set. It returns only `ok` and a timestamp.
+- `GET /api/health` answers without an Access identity so container health checks work when access checks are on. It returns only `ok` and a timestamp.
 - The app never asks for your ChatGPT password and never displays tokens. Treat the data volume like a password store — **backups contain live credentials; encrypt them**.
 - `codex login status` reports credential *presence*, not validity. The service therefore verifies authentication through live Codex requests and reports rejected or expired credentials as an **auth issue**. Re-login from Accounts; a successful device login restarts that account's app-server so it uses the new credentials.
 
@@ -189,6 +191,9 @@ Environment variables (defaults shown are the in-container values):
 | `CLAUDE_WORKER_SOCKET` | `/run/claude-worker/worker.sock` in Compose | Private socket shared with the optional Claude worker |
 | `CLAUDE_QUOTA_VERIFIED_VERSION` | unset | Enable Claude only when it matches the CLI version that passed the live quota pilot |
 | `ADMIN_EMAILS` | unset | Optional Cloudflare Access email allowlist |
+| `ACCESS_TEAM_DOMAIN` | unset | `https://<team>.cloudflareaccess.com`; with `ACCESS_AUD`, turns on Access token verification |
+| `ACCESS_AUD` | unset | The Access application's Audience (AUD) tag |
+| `ACCESS_SERVICE_TOKENS` | unset | Comma-separated Client IDs of Access service tokens allowed to use the API |
 | `TELEGRAM_BOT_TOKEN` | unset | Telegram bot token; keep only in the server's ignored `.env` |
 | `TELEGRAM_CHAT_ID` | unset | Destination user, group, or channel chat ID |
 
