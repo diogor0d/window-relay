@@ -96,7 +96,8 @@ globalThis.fetch = async (url, options) => {
       DATA_DIR: data, CODEX_HOME: codexHome, CODEX_ACCOUNTS_DIR: path.join(temp, "codex-accounts"), WORKSPACE_DIR: temp,
       PATH: `${bin}:${process.env.PATH}`, PORT: String(port), ADMIN_EMAILS: "",
       TELEGRAM_BOT_TOKEN: "fixture-token", TELEGRAM_CHAT_ID: "fixture-chat",
-      CLAUDE_WORKER_SOCKET: socket, CLAUDE_QUOTA_VERIFIED_VERSION: verifiedVersion
+      CLAUDE_WORKER_SOCKET: socket, CLAUDE_QUOTA_VERIFIED_VERSION: verifiedVersion,
+      STORE_SAVE_DELAY_MS: "100"
     });
     await until(() => request("/api/health").catch(() => null));
   };
@@ -224,7 +225,9 @@ globalThis.fetch = async (url, options) => {
   assert.equal(claudeMetrics.costs.extraUsage.limitMinor, 5000);
   assert.equal(analytics.totals.reportedExtraUsage[0].spentMinor, 1234);
   assert.equal(analytics.totals.complete, false);
-  const persistedMetrics = JSON.parse(await readFile(store, "utf8")).accounts.find(row => row.id === first.id).metrics;
+  // Background readings are written in batches, so wait for the next store write.
+  const persistedMetrics = await until(async () => JSON.parse(await readFile(store, "utf8")).accounts.find(row => row.id === first.id).metrics,
+    (metrics) => metrics.extraUsage);
   assert.equal(persistedMetrics.extraUsage.spentMinor, 1234);
 
   const authUnavailable = path.join(homes, first.id, "fixture-auth-unavailable");

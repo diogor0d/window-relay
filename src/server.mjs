@@ -102,6 +102,15 @@ const DEFAULT_STORE = {
 
 let store = structuredClone(DEFAULT_STORE);
 let saveChain = Promise.resolve();
+let queuedStoreSave = null;
+let storeSaveTimer = null;
+const STORE_SAVE_DELAY_MS = Number(process.env.STORE_SAVE_DELAY_MS) || 60_000;
+const ACTIVITY_LIMIT = 500;
+// Streaming and housekeeping notifications reach open dashboards live but are not kept in history.
+const TRANSIENT_CODEX_METHOD = /\/delta$|^thread\/tokenUsage\/updated$|^mcpServer\/startupStatus\/updated$/;
+const STDERR_REPEAT_MS = 60 * 60 * 1000;
+const BACKGROUND_AUTH_PROBE_MS = 5 * 60 * 1000;
+const lastStderrByAccount = new Map();
 const sseClients = new Set();
 const authStatusCacheByAccount = new Map();
 const authStatusRefreshByAccount = new Map();
@@ -126,7 +135,7 @@ const refreshAccountMetrics = createMetricsCollector({
   revision: account => getAppServer(account.id, false)?.proc,
   changed: async account => {
     if (!store.accounts.includes(account)) return;
-    await saveStore();
+    markStoreDirty();
     broadcast("metrics", { accountId: account.id });
   }
 });
@@ -528,20 +537,39 @@ function normalizeStore() {
   reconcileScheduledRuns();
 }
 
+// Writes the whole store now. Callers that need durability (user actions, the Telegram outbox) await this.
+// Calls made while a write is still queued share it, because that write serialises the latest state.
 function saveStore() {
+  if (queuedStoreSave) return queuedStoreSave;
+  clearTimeout(storeSaveTimer);
+  storeSaveTimer = null;
   const pending = saveChain.then(async () => {
+    queuedStoreSave = null;
     await ensureDirs();
     for (const account of store.accounts) {
       account.usageHistory = normalizeUsageHistory(account.usageHistory);
     }
     const tmp = `${STORE_PATH}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(tmp, `${JSON.stringify(store, null, 2)}\n`, { mode: 0o600 });
+    await writeFile(tmp, `${JSON.stringify(store)}\n`, { mode: 0o600 });
     await rename(tmp, STORE_PATH);
   });
+  queuedStoreSave = pending;
   saveChain = pending.catch((error) => {
     console.error("Failed to save store", error);
+    markStoreDirty();
   });
   return pending;
+}
+
+// Background state (activity, quota readings, metrics) is batched into one write per window,
+// so a busy Codex turn no longer rewrites the multi-megabyte store for every notification.
+function markStoreDirty() {
+  if (storeSaveTimer || queuedStoreSave || shuttingDown) return;
+  storeSaveTimer = setTimeout(() => {
+    storeSaveTimer = null;
+    void saveStore();
+  }, STORE_SAVE_DELAY_MS);
+  storeSaveTimer.unref?.();
 }
 
 function broadcast(eventName, data) {
@@ -569,7 +597,7 @@ function logActivityEvent(event) {
   }
 }
 
-function addActivity(source, severity, message, payload = {}) {
+function addActivity(source, severity, message, payload = {}, { persist = true } = {}) {
   const event = {
     id: randomUUID(),
     ts: nowIso(),
@@ -578,12 +606,27 @@ function addActivity(source, severity, message, payload = {}) {
     message,
     payload: redact(payload)
   };
-  store.activityEvents.push(event);
-  store.activityEvents = store.activityEvents.slice(-1500);
-  logActivityEvent(event);
+  if (persist) {
+    store.activityEvents.push(event);
+    if (store.activityEvents.length > ACTIVITY_LIMIT) store.activityEvents = store.activityEvents.slice(-ACTIVITY_LIMIT);
+    logActivityEvent(event);
+    markStoreDirty();
+  }
   broadcast("activity", event);
-  void saveStore();
   return event;
+}
+
+// Codex repeats the same stderr error every few minutes (for example a failing model refresh).
+// Keep the first occurrence per hour per account in history instead of every repeat.
+function isRepeatedStderr(accountId, text) {
+  const key = text.replace(/^\S+\s+/, "").replace(/[0-9a-f-]{16,}/gi, "#").slice(0, 200);
+  const seen = lastStderrByAccount.get(accountId) || new Map();
+  lastStderrByAccount.set(accountId, seen);
+  const now = Date.now();
+  if (now - (seen.get(key) || 0) < STDERR_REPEAT_MS) return true;
+  seen.set(key, now);
+  if (seen.size > 50) seen.delete(seen.keys().next().value);
+  return false;
 }
 
 function telegramConfigured() {
@@ -860,7 +903,7 @@ function recordAuthenticationFailure(account, message) {
     store.telegramAlertState.authIssues[account.id]
   );
   store.telegramAlertState.authFailureCounts[account.id] = next.count;
-  void saveStore();
+  markStoreDirty();
   if (!next.shouldAlert) {
     return false;
   }
@@ -873,10 +916,14 @@ function recordAuthenticationFailure(account, message) {
 }
 
 function clearAuthenticationFailure(account) {
-  store.telegramAlertState.authFailureCounts[account.id] = 0;
-  store.telegramAlertState.authIssues[account.id] = false;
-  delete store.telegramAlertState.intentionalLogouts[account.id];
-  void saveStore();
+  const state = store.telegramAlertState;
+  // Runs after every successful quota read; only persist when it actually clears something.
+  if (!state.authFailureCounts[account.id] && state.authIssues[account.id] === false
+    && !(account.id in state.intentionalLogouts)) return;
+  state.authFailureCounts[account.id] = 0;
+  state.authIssues[account.id] = false;
+  delete state.intentionalLogouts[account.id];
+  markStoreDirty();
 }
 
 function addAuthEvent(message, payload = {}) {
@@ -888,7 +935,7 @@ function addAuthEvent(message, payload = {}) {
   };
   store.authEvents.push(event);
   store.authEvents = store.authEvents.slice(-200);
-  void saveStore();
+  markStoreDirty();
   addActivity("auth", "info", message, payload);
   return event;
 }
@@ -1088,8 +1135,10 @@ function refreshAuthStatusesInBackground() {
   const staleAccounts = store.accounts.filter((account) => {
     // Claude checks its sign-in as part of the independent quota poll.
     if (account.provider === "claude") return false;
+    // Each probe launches a Codex CLI process. Quota reads and app-server errors surface
+    // sign-in problems in between, and sign-in/sign-out actions force a fresh probe.
     const cached = authStatusCacheByAccount.get(account.id);
-    return !cached || Date.now() - cached.checkedAt >= 10000;
+    return !cached || Date.now() - cached.checkedAt >= BACKGROUND_AUTH_PROBE_MS;
   });
   if (!staleAccounts.length || authStatusBroadcastPromise) {
     return;
@@ -1145,7 +1194,8 @@ class CodexAppServer {
     proc.stderr.on("data", (chunk) => {
       const text = redactString(chunk.toString("utf8").trim());
       if (text) {
-        addActivity("codex", "warn", "Codex app-server stderr", { accountId: this.accountId, text });
+        addActivity("codex", "warn", "Codex app-server stderr", { accountId: this.accountId, text },
+          { persist: !isRepeatedStderr(this.accountId, text) });
         if (isAuthenticationError(text)) {
           markAuthIssue(account, text);
         }
@@ -1259,7 +1309,8 @@ class CodexAppServer {
       if (account && isAuthenticationError(message.params)) {
         markAuthIssue(account, JSON.stringify(redact(message.params)));
       }
-      addActivity("codex", "info", message.method, { ...(message.params || {}), ...attribution });
+      addActivity("codex", "info", message.method, { ...(message.params || {}), ...attribution },
+        { persist: !TRANSIENT_CODEX_METHOD.test(message.method) });
       broadcast("codex", { ...redact(message), ...attribution });
     }
   }
@@ -1522,7 +1573,7 @@ function refreshClaudeAccount(account, force = false) {
       markAuthValidated(account);
       clearAuthenticationFailure(account);
       queueAccountQuotaAlerts(account, previousDashboard);
-      await saveStore();
+      markStoreDirty();
     } catch (error) {
       if (deletingAccountIds.has(account.id) || !store.accounts.includes(account)) return result;
       if (error.code === "busy" || error.code === "interrupted") return result;
@@ -1560,7 +1611,7 @@ async function refreshAllAccountStates(trigger = "manual") {
     skipped: accounts.filter((account) => account.rateLimits === "skipped").length,
     failed: accounts.filter((account) => account.rateLimits === "failed").length
   };
-  if (summary.updated) await saveStore();
+  if (summary.updated) markStoreDirty();
   addActivity("refresh", summary.failed ? "warn" : "info", "State refresh completed", { trigger, ...summary, accounts });
   broadcast("status", { ts: nowIso() });
   return { ts: nowIso(), ...summary, accounts };
@@ -1578,7 +1629,7 @@ function updateDashboardState(accountId, message) {
     const previousDashboard = account.dashboard;
     const recorded = recordRateLimits(account, params.rateLimits, true);
     queueAccountQuotaAlerts(account, previousDashboard);
-    void saveStore();
+    markStoreDirty();
     if (recorded.activityDetected) {
       scheduleNextStateRefresh(true);
     }
@@ -1592,7 +1643,7 @@ function updateDashboardState(accountId, message) {
       turnId: params.turnId || null,
       text
     };
-    void saveStore();
+    markStoreDirty();
   }
 
   if (message.method === "item/completed" && params.item?.type === "agentMessage") {
@@ -1602,7 +1653,7 @@ function updateDashboardState(accountId, message) {
       turnId: params.turnId || null,
       text: params.item.text || ""
     };
-    void saveStore();
+    markStoreDirty();
   }
 
   if (message.method === "turn/completed") {
@@ -1614,7 +1665,7 @@ function updateDashboardState(accountId, message) {
       error: params.turn?.error || null,
       durationMs: params.turn?.durationMs || null
     };
-    void saveStore();
+    markStoreDirty();
   }
   syncScheduledRunFromTurn(accountId, message, true);
   if (account.id === store.selectedAccountId) {

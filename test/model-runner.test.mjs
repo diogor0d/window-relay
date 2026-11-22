@@ -75,7 +75,15 @@ process.stdin.on("data", chunk => {
       { id: "gpt-5.6-luna", model: "gpt-5.6-luna", displayName: "Luna" }
     ], nextCursor: null };
     if (message.method === "thread/resume") result = { thread: { id: message.params.threadId } };
-    if (message.method === "turn/start") result = { turn: { id: "turn-1", status: "completed" } };
+    if (message.method === "turn/start") {
+      result = { turn: { id: "turn-1", status: "completed" } };
+      // High-volume notifications that must reach live clients without filling stored history.
+      const threadId = message.params.threadId;
+      for (const method of ["item/agentMessage/delta", "item/agentMessage/delta", "thread/tokenUsage/updated", "item/started"]) {
+        process.stdout.write(JSON.stringify({ method, params: { threadId, delta: "x" } }) + "\\n");
+      }
+      process.stderr.write("2026-01-01T00:00:00Z ERROR codex_models_manager: failed to refresh available models\\n");
+    }
     process.stdout.write(JSON.stringify({ id: message.id, result }) + "\\n");
   }
 });
@@ -163,4 +171,11 @@ process.stdin.on("data", chunk => {
   assert.ok(afterRetired.some(message => message.method === "thread/resume" && message.params.threadId === "old-thread"));
   const persisted = JSON.parse(await readFile(path.join(dataDir, "store.json"), "utf8"));
   assert.equal(persisted.accounts[0].threadState.threadId, "old-thread");
+
+  const activity = (await request(base, "/api/activity?limit=1000")).data.events;
+  const count = message => activity.filter(event => event.message === message).length;
+  assert.equal(count("item/agentMessage/delta"), 0, "streamed deltas are not stored");
+  assert.equal(count("thread/tokenUsage/updated"), 0);
+  assert.ok(count("item/started") >= 3, "ordinary notifications are still stored");
+  assert.equal(count("Codex app-server stderr"), 1, "a repeated stderr line is stored once per hour");
 });

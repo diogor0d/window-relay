@@ -115,8 +115,16 @@ async function requireSubscription(context, signal) {
   if (status !== "ready") throw new ClaudeError(status);
 }
 
-async function usage(context, signal) {
-  await requireSubscription(context, signal);
+// Each check launches the full Claude CLI. A quota poll reuses a recent successful check;
+// any failure, sign-in, sign-out or removal forgets it so the next poll verifies again.
+const SUBSCRIPTION_REUSE_MS = 60 * 60_000;
+const verifiedAt = new Map();
+
+async function usage(context, signal, id = null) {
+  if (!id || !(Date.now() - (verifiedAt.get(id) || 0) < SUBSCRIPTION_REUSE_MS)) {
+    await requireSubscription(context, signal);
+    if (id) verifiedAt.set(id, Date.now());
+  }
   return readClaudeUsage({
     signal,
     spawnTerminal: (cols, rows) => pty.spawn(BIN, SAFE_ARGS, {
@@ -172,6 +180,7 @@ async function remove(id) {
 }
 
 async function invoke(action, id, data) {
+  if (!["usage", "status", "login-current"].includes(action)) verifiedAt.delete(id);
   if (action === "remove") return remove(id);
   if (action === "login-current") return logins.get(id)?.view() || { accountId: id, provider: "claude", status: "none" };
   if (["login-code", "login-cancel"].includes(action)) {
@@ -225,7 +234,12 @@ async function invoke(action, id, data) {
   return singleOperation(id, action, async (signal) => {
     const context = await accountContext(id, action === "prepare");
     if (action === "prepare") return { ok: true };
-    if (action === "status") return authStatus(context, signal);
+    if (action === "status") {
+      const result = await authStatus(context, signal).catch((error) => { verifiedAt.delete(id); throw error; });
+      if (result.status === "ready") verifiedAt.set(id, Date.now());
+      else verifiedAt.delete(id);
+      return result;
+    }
     if (action === "run") return send(context, data, signal);
     if (action === "logout") {
       const result = await runCli(["auth", "logout"], context, { signal });
@@ -242,8 +256,9 @@ async function invoke(action, id, data) {
     const retryAt = Number(savedBackoff);
     if (retryAt > Date.now()) throw new ClaudeError("quota-limited", retryAt);
     try {
-      return { rateLimits: await usage(context, signal), identity: await readFile(path.join(context.home, "identity"), "utf8") };
+      return { rateLimits: await usage(context, signal, id), identity: await readFile(path.join(context.home, "identity"), "utf8") };
     } catch (error) {
+      verifiedAt.delete(id);
       if (["quota-limited", "quota-stale"].includes(error.code)) {
         const retry = error.retryAt || Date.now() + 10 * 60_000;
         await writeFile(backoffFile, String(retry), { mode: 0o600 });

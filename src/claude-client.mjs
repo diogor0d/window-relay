@@ -1,6 +1,6 @@
 import { request } from "node:http";
 
-export const CLAUDE_POLL_MS = 10 * 60_000;
+export const CLAUDE_POLL_MS = 20 * 60_000;
 export const CLAUDE_AUTH_TIMEOUT_MS = 30_000;
 export const CLAUDE_USAGE_TIMEOUT_MS = 35_000;
 export const CLAUDE_RUN_TIMEOUT_MS = 120_000;

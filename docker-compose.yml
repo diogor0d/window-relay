@@ -24,12 +24,18 @@ services:
       ACCESS_SERVICE_TOKENS: ${ACCESS_SERVICE_TOKENS:-}
     ports:
       - "127.0.0.1:8787:8080"
+    # A bash probe instead of a fresh Node process: on a memory-starved host every Node start re-reads its binary.
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
-      interval: 30s
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /api/health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q '^HTTP/1.[01] 200' <&3"]
+      interval: 60s
       timeout: 5s
       retries: 3
       start_period: 30s
+    logging: &bounded-logs
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     volumes:
       - codex_window_runner_data:/data
       - ./workspace:/workspace
@@ -44,6 +50,7 @@ services:
     restart: unless-stopped
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    logging: *bounded-logs
     environment:
       CLAUDE_QUOTA_VERIFIED_VERSION: ${CLAUDE_QUOTA_VERIFIED_VERSION:-}
     volumes:
