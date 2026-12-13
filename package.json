@@ -6,7 +6,7 @@
   "description": "A private dashboard for Codex, Claude Code, and Antigravity quota windows, persistent conversations, scheduled messages, and alerts.",
   "scripts": {
     "start": "node src/server.mjs",
-    "check": "node --check src/server.mjs && node --check src/usage-metrics.mjs && node --check src/metrics-collector.mjs && node --check src/access-auth.mjs && node --check src/claude-client.mjs && node --check src/claude-usage.mjs && node --check src/claude-login.mjs && node --check src/claude-worker.mjs && node --check src/antigravity.mjs && node --check src/antigravity-login.mjs && node --check src/quota-recovery.mjs && node --check public/app.js && node --check public/usage-metrics.js && node --check public/cost-simulator.js && node --check public/service-worker.js",
+    "check": "node --check src/server.mjs && node --check src/usage-metrics.mjs && node --check src/metrics-collector.mjs && node --check src/access-auth.mjs && node --check src/claude-client.mjs && node --check src/claude-usage.mjs && node --check src/claude-login.mjs && node --check src/claude-worker.mjs && node --check src/antigravity.mjs && node --check src/antigravity-login.mjs && node --check src/quota-recovery.mjs && node --check public/app.js && node --check public/liquid-glass/engine.js && node --check public/liquid-glass/dom-snapshot.js && node --check public/liquid-glass/ui.js && node --check public/usage-metrics.js && node --check public/cost-simulator.js && node --check public/service-worker.js",
     "test": "node --test test/*.test.mjs",
     "test:e2e": "node test/browser/frontend.e2e.mjs"
   },

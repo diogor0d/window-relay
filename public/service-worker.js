@@ -1,8 +1,11 @@
-const CACHE_NAME = "window-relay-shell-v60";
+const CACHE_NAME = "window-relay-shell-v61";
 const SHELL_PATHS = [
   "/",
   "/styles.css",
   "/app.js",
+  "/liquid-glass/engine.js",
+  "/liquid-glass/dom-snapshot.js",
+  "/liquid-glass/ui.js",
   "/usage-metrics.js",
   "/cost-simulator.js",
   "/app.webmanifest",

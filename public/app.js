@@ -1,4 +1,5 @@
 import { initUsageMetrics } from "./usage-metrics.js";
+import { initLiquidGlass, refreshLiquidGlass } from "./liquid-glass/ui.js";
 
 const $ = (selector) => document.querySelector(selector);
 
@@ -113,7 +114,7 @@ function preferredTheme() {
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme;
   localStorage.setItem("theme", theme);
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#0d1117" : "#f6f8fa");
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#08090c" : "#f2f4f8");
   const button = $("#themeToggleBtn");
   if (button) {
     const isDark = theme === "dark";
@@ -122,6 +123,7 @@ function setTheme(theme) {
     button.title = label;
     button.setAttribute("aria-pressed", String(isDark));
   }
+  requestAnimationFrame(() => refreshLiquidGlass());
 }
 
 function initTheme() {
@@ -3882,6 +3884,7 @@ async function init() {
   try { state.hiddenActivityIds = new Set(JSON.parse(sessionStorage.getItem("window-runner:hidden-activity") || "[]")); } catch {}
   bindActions();
   initDashboardNavigation();
+  initLiquidGlass();
   registerServiceWorker();
   startClock();
   const hydrated = hydrateStatusSnapshot();

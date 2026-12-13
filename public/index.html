@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>WindowRelay</title>
     <meta name="description" content="Manage Codex, Claude Code, and Antigravity quota windows, scheduled messages, and alerts.">
-    <meta name="theme-color" content="#f6f8fa">
+    <meta name="theme-color" content="#f2f4f8">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -18,25 +18,33 @@
     <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
+    <div class="ambient-stage" aria-hidden="true">
+      <div class="ambient-orb ambient-orb-a"></div>
+      <div class="ambient-orb ambient-orb-b"></div>
+      <div class="ambient-orb ambient-orb-c"></div>
+    </div>
+
     <a class="skip-link" href="#mainContent">Skip to content</a>
     <header class="app-header">
       <div class="topbar">
         <a class="brand" href="#fleet" aria-label="WindowRelay overview">
-          <svg class="brand-mark" width="28" height="28" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="4" fill="currentColor"/><path d="m7 9 3 3-3 3m6 0h4" fill="none" stroke="var(--panel)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="brand-badge" aria-hidden="true">
+            <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="5" fill="currentColor"/><path d="m7 9 3 3-3 3m6 0h4" fill="none" stroke="var(--brand-mark-ink)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
           <span class="brand-name">WindowRelay<span class="brand-context"> <span class="brand-divider">/</span> <strong>dashboard</strong></span></span>
           <span class="private-label">Private</span>
         </a>
         <div class="topbar-actions">
-          <button id="themeToggleBtn" type="button" class="icon-button" aria-pressed="false" aria-label="Switch to dark mode" title="Switch to dark mode"><svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 13A8.5 8.5 0 0 1 11 3.5 8.5 8.5 0 1 0 20.5 13Z"/></svg><svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
-          <button id="refreshBtn" type="button">Refresh account state</button>
-          <button id="addAccountOpenBtn" type="button" class="primary">Add account</button>
+          <button id="themeToggleBtn" type="button" class="icon-button" data-glass="button" aria-pressed="false" aria-label="Switch to dark mode" title="Switch to dark mode"><svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 13A8.5 8.5 0 0 1 11 3.5 8.5 8.5 0 1 0 20.5 13Z"/></svg><svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+          <button id="refreshBtn" type="button" data-glass="tinted">Refresh account state</button>
+          <button id="addAccountOpenBtn" type="button" class="primary" data-glass="tinted">Add account</button>
         </div>
       </div>
-      <nav class="mobile-dock" aria-label="Dashboard sections">
-        <a href="#fleet" data-section="fleet"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>Overview</span></a>
+      <nav class="mobile-dock" data-glass-lens aria-label="Dashboard sections">
+        <a href="#fleet" data-section="fleet"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Overview</span></a>
         <a href="#account" data-section="account"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2m1-15a3 3 0 0 1 0 6m2 4a5 5 0 0 1 3 5"/></svg><span>Accounts</span></a>
         <a href="#usage" data-section="usage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18M6 14l4-5 4 3 6-8"/></svg><span>Usage</span></a>
-        <a href="#schedule" data-section="schedule"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 11h18m-14 4h3m4 0h3"/></svg><span>Schedule</span></a>
+        <a href="#schedule" data-section="schedule"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2.5"/><path d="M7 3v4m10-4v4M3 11h18m-14 4h3m4 0h3"/></svg><span>Schedule</span></a>
         <a href="#alerts" data-section="alerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span>Alerts</span></a>
         <a href="#activity" data-section="activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span>Activity</span></a>
       </nav>
@@ -47,7 +55,7 @@
         <strong>Server unavailable</strong>
         <span id="connectionMessage">Reconnect to the server to manage accounts.</span>
       </div>
-      <button id="retryConnectionBtn" type="button">Retry</button>
+      <button id="retryConnectionBtn" type="button" data-glass="button">Retry</button>
     </div>
 
     <div id="snapshotNotice" class="snapshot-notice" role="status" hidden>
@@ -58,14 +66,14 @@
     <main id="mainContent" class="workspace" tabindex="-1">
       <div class="page-heading">
         <div><h1 id="pageTitle">Overview</h1><p id="pageDescription">Account capacity and today’s scheduled sends.</p></div>
-        <a class="button-link" href="#send">Send a message <span aria-hidden="true">↗</span></a>
+        <a class="button-link cta-glass" href="#send" data-glass="button">Send a message <span aria-hidden="true">↗</span></a>
       </div>
       <div class="context-bar">
-        <div class="station-clock">
+        <div class="station-clock" data-glass="card">
           <span class="context-label">Current time</span>
           <div class="clock-line"><time id="headerClock">--:--:--</time><div class="clock-meta"><span id="subtitle">Loading date…</span><span id="clockTimezone"></span></div></div>
         </div>
-        <a class="next-module" href="#schedule">
+        <a class="next-module" href="#schedule" data-glass="card">
           <span class="context-label">Next send <span aria-hidden="true">→</span></span>
           <span class="flap-line"><span id="nextRunFlap" class="flap-strip" role="img" aria-label="Next send time"></span><span id="nextRunDay" class="flap-day"></span></span>
         </a>
@@ -143,7 +151,7 @@
       </section>
 
         <section id="usage" hidden data-view="usage" class="panel usage-history-panel fleet-usage-history" aria-label="Account usage analytics">
-          <div class="metrics-navigation" role="tablist" aria-label="Usage analytics">
+          <div class="metrics-navigation" data-glass-lens role="tablist" aria-label="Usage analytics">
             <button id="quotaTab" type="button" role="tab" aria-controls="quotaAnalytics" aria-selected="true" data-metrics-tab="quota">Quota &amp; projections</button>
             <button id="tokensTab" type="button" role="tab" aria-controls="tokenAnalytics" aria-selected="false" tabindex="-1" data-metrics-tab="tokens">Tokens</button>
             <button id="costsTab" type="button" role="tab" aria-controls="costAnalytics" aria-selected="false" tabindex="-1" data-metrics-tab="costs">Costs</button>
@@ -161,7 +169,7 @@
               <p class="eyebrow">Recorded readings across your accounts</p>
               <h2 id="usageHistoryTitle">Quota history</h2>
             </div>
-            <div id="usageHistoryRanges" class="usage-range-buttons" aria-label="Usage history range">
+            <div id="usageHistoryRanges" class="usage-range-buttons" data-glass-lens aria-label="Usage history range">
               <button type="button" data-range="6h">6h</button>
               <button type="button" data-range="24h" class="active">24h</button>
               <button type="button" data-range="7d">7d</button>
@@ -214,7 +222,7 @@
                 <label>Currency<select id="billingCurrency"><option>EUR</option><option>USD</option><option>GBP</option></select></label>
                 <label>Billing day<input id="billingDay" type="number" min="1" max="31" value="1" required></label>
                 <label>Effective from<input id="billingEffective" type="date" required></label>
-                <button type="submit">Save fee</button><p id="billingFeedback" class="hint" role="status"></p>
+                <button type="submit" class="primary" data-glass="tinted">Save fee</button><p id="billingFeedback" class="hint" role="status"></p>
               </form>
               <div id="billingHistory"></div>
             </details>
@@ -231,7 +239,7 @@
               <label>Output USD / 1M<input id="rateOutput" type="number" min="0" step="any" required></label>
               <label>Cache read USD / 1M<input id="rateRead" type="number" min="0" step="any" required></label>
               <label>Cache write USD / 1M<input id="rateWrite" type="number" min="0" step="any" required></label>
-              <button type="submit">Calculate scenario</button>
+              <button type="submit" class="primary" data-glass="tinted">Calculate scenario</button>
             </form>
             <p id="scenarioBasis" class="hint">Choose a model and set token-mix assumptions. Rates are editable; custom models use your entered rates.</p>
             <div id="scenarioResult" class="scenario-result" role="status"></div>
@@ -253,11 +261,11 @@
               <label for="accountLabelInput">Account name</label>
               <div class="account-edit-row">
                 <input id="accountLabelInput" name="accountLabel" autocomplete="off" placeholder="e.g. Personal" required maxlength="80">
-                <button id="saveAccountBtn" type="submit">Save name</button>
+                <button id="saveAccountBtn" type="submit" data-glass="button">Save name</button>
               </div>
               <p id="accountDetailsMessage" class="form-message" role="status"></p>
             </form>
-          <button id="editAccountRunSettingsBtn" type="button">Edit run settings</button>
+          <button id="editAccountRunSettingsBtn" type="button" data-glass="button">Edit run settings</button>
           <p id="accountRunSettingsSummary" class="hint"></p>
         </div>
 
@@ -267,7 +275,7 @@
               <h3 id="accountAccessTitle">Checking account</h3>
               <p id="accountAccessHint">Loading sign-in status…</p>
             </div>
-            <button id="deviceLoginBtn" type="button" class="primary">Sign in</button>
+            <button id="deviceLoginBtn" type="button" class="primary" data-glass="tinted">Sign in</button>
           </div>
           <section id="loginProgress" class="login-progress" aria-labelledby="loginTitle" hidden>
             <div class="login-progress-head">
@@ -277,8 +285,8 @@
             <p id="loginHint" role="status"></p>
             <div id="loginSteps" hidden>
               <ol class="login-steps">
-                <li><span>Copy this one-time code</span><div class="login-code-row"><code id="loginCode"></code><button id="copyLoginCodeBtn" type="button">Copy code</button></div></li>
-                <li><span>Open the sign-in page and enter your code</span><a id="loginLink" class="button-link primary" target="_blank" rel="noopener noreferrer">Continue to OpenAI <span aria-hidden="true">↗</span></a></li>
+                <li><span>Copy this one-time code</span><div class="login-code-row"><code id="loginCode"></code><button id="copyLoginCodeBtn" type="button" data-glass="button">Copy code</button></div></li>
+                <li><span>Open the sign-in page and enter your code</span><a id="loginLink" class="button-link primary" data-glass="tinted" target="_blank" rel="noopener noreferrer">Continue to OpenAI <span aria-hidden="true">↗</span></a></li>
               </ol>
               <p class="hint">Return here after signing in. This page updates automatically.</p>
             </div>
@@ -296,18 +304,18 @@
             <p id="claudeLoginHint" role="status"></p>
             <div id="claudeLoginSteps" hidden>
               <ol class="login-steps">
-                <li><span id="claudeLoginStepLabel">Sign in with your Claude subscription</span><a id="claudeLoginLink" class="button-link primary" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Continue to Anthropic <span aria-hidden="true">↗</span></a></li>
+                <li><span id="claudeLoginStepLabel">Sign in with your Claude subscription</span><a id="claudeLoginLink" class="button-link primary" data-glass="tinted" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Continue to Anthropic <span aria-hidden="true">↗</span></a></li>
                 <li>
                   <form id="claudeLoginForm">
                     <label id="claudeLoginCodeLabel" for="claudeLoginCode">Paste the code shown by Anthropic</label>
                     <input id="claudeLoginCode" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="4096" required>
-                    <div class="button-row"><button id="completeClaudeLoginBtn" class="primary" type="submit">Complete sign-in</button></div>
+                    <div class="button-row"><button id="completeClaudeLoginBtn" class="primary" data-glass="tinted" type="submit">Complete sign-in</button></div>
                   </form>
                 </li>
               </ol>
               <p id="claudeLoginPrivacyHint" class="hint">Your password stays on Anthropic’s page. This one-time code is used only for this sign-in and is not saved.</p>
             </div>
-            <button id="cancelClaudeLoginBtn" type="button">Cancel sign-in</button>
+            <button id="cancelClaudeLoginBtn" type="button" data-glass="button">Cancel sign-in</button>
             <p id="claudeLoginMessage" class="form-message" role="status"></p>
           </section>
           <label class="checkbox-line account-schedule-toggle">
@@ -334,8 +342,8 @@
         </section>
         <div id="accountResetCredits" class="account-credit-summary" aria-label="Reset credits"></div>
         <div class="account-actions account-danger">
-          <button id="logoutBtn" type="button">Sign out</button>
-          <button id="removeAccountBtn" type="button" class="danger">Remove account</button>
+          <button id="logoutBtn" type="button" data-glass="button">Sign out</button>
+          <button id="removeAccountBtn" type="button" class="danger" data-glass="button">Remove account</button>
           <p id="accountDangerMessage" class="form-message" role="status"></p>
         </div>
         <div class="account-detail-row">
@@ -401,8 +409,8 @@
         </div>
         <p id="scheduleOptions" class="hint"></p>
         <div class="schedule-actions">
-          <button id="editScheduleBtn" type="button" class="primary" disabled>Edit schedule</button>
-          <button id="schedulerToggleBtn" type="button" disabled>Pause</button>
+          <button id="editScheduleBtn" type="button" class="primary" data-glass="tinted" disabled>Edit schedule</button>
+          <button id="schedulerToggleBtn" type="button" data-glass="button" disabled>Pause</button>
         </div>
         <p id="schedulerMessage" class="form-message" role="status"></p>
         <p id="scheduleMessage" class="form-message" role="status"></p>
@@ -418,8 +426,8 @@
           <textarea id="manualPromptInput" rows="4" placeholder="Write a message, or leave empty to use this account’s scheduled prompt."></textarea>
         </label>
         <div class="button-row">
-          <button id="manualSendBtn" type="button" class="primary">Send message</button>
-          <button id="runNowBtn" type="button">Send scheduled prompt</button>
+          <button id="manualSendBtn" type="button" class="primary" data-glass="tinted">Send message</button>
+          <button id="runNowBtn" type="button" data-glass="button">Send scheduled prompt</button>
           <span id="manualMessage" class="form-message" role="status"></span>
         </div>
       </section>
@@ -433,7 +441,7 @@
         <p id="alertsOverview" class="hint">Telegram notifications for quota, resets, Reserve, and failures.</p>
         <p class="eyebrow">Saved notification rules</p>
         <div id="alertRulesSummary" class="alert-rules-summary"></div>
-        <button id="editAlertsBtn" type="button" class="primary" disabled>Configure alerts</button>
+        <button id="editAlertsBtn" type="button" class="primary" data-glass="tinted" disabled>Configure alerts</button>
         <p id="alertsMessage" class="form-message" role="status"></p>
       </section>
 
@@ -445,7 +453,7 @@
               <input id="rawEventsInput" type="checkbox">
               Raw events
             </label>
-            <button id="clearActivityBtn" type="button">Clear view</button>
+            <button id="clearActivityBtn" type="button" data-glass="button">Clear view</button>
           </div>
         </div>
         <p id="activityHint" class="hint">Recent runs, messages, settings, and errors. Routine updates are in Raw events.</p>
@@ -455,200 +463,220 @@
     </main>
 
     <dialog id="accountOverrides" class="settings-dialog" aria-labelledby="accountRunSettingsTitle">
-      <div class="dialog-header"><h2 id="accountRunSettingsTitle">Account run settings</h2><button id="closeAccountRunSettingsBtn" type="button" aria-label="Close account run settings">×</button></div>
-              <form id="accountOverridesForm">
-                <p id="accountOverridesHint" class="hint">Leave fields empty to use the shared settings in Schedule.</p>
-                <label>
-                  Schedule times
-                  <input id="accountScheduleInput" autocomplete="off" placeholder="Inherited">
-                </label>
-                <label data-codex-only>
-                  Workspace directory
-                  <input id="accountWorkspaceInput" autocomplete="off" placeholder="Inherited">
-                </label>
-                <label data-model-picker>
-                  Model
-                  <select id="accountModelInput"><option value="">Use global model</option></select>
-                  <small id="accountModelHint">Models load from the selected account's catalog.</small>
-                </label>
-                <label>
-                  Scheduled prompt template
-                  <textarea id="accountPromptInput" rows="5"></textarea>
-                </label>
-                <div class="dialog-actions">
-                  <button id="saveAccountOverridesBtn" type="submit">Save custom settings</button>
-                  <span id="accountOverridesMessage" class="form-message" role="status"></span>
-                </div>
-              </form>
+      <div class="dialog-pane" data-glass="pane">
+        <div class="dialog-header"><h2 id="accountRunSettingsTitle">Account run settings</h2><button id="closeAccountRunSettingsBtn" type="button" class="dialog-close-btn" aria-label="Close account run settings">×</button></div>
+        <form id="accountOverridesForm" class="dialog-form">
+          <div class="dialog-scroll">
+            <p id="accountOverridesHint" class="hint">Leave fields empty to use the shared settings in Schedule.</p>
+            <label>
+              Schedule times
+              <input id="accountScheduleInput" autocomplete="off" placeholder="Inherited">
+            </label>
+            <label data-codex-only>
+              Workspace directory
+              <input id="accountWorkspaceInput" autocomplete="off" placeholder="Inherited">
+            </label>
+            <label data-model-picker>
+              Model
+              <select id="accountModelInput"><option value="">Use global model</option></select>
+              <small id="accountModelHint">Models load from the selected account's catalog.</small>
+            </label>
+            <label>
+              Scheduled prompt template
+              <textarea id="accountPromptInput" rows="5"></textarea>
+            </label>
+          </div>
+          <div class="dialog-actions">
+            <button id="saveAccountOverridesBtn" type="submit" class="primary">Save custom settings</button>
+            <span id="accountOverridesMessage" class="form-message" role="status"></span>
+          </div>
+        </form>
+      </div>
     </dialog>
 
     <dialog id="scheduleDialog" class="settings-dialog schedule-dialog" aria-labelledby="scheduleDialogTitle">
-      <div class="dialog-header"><h2 id="scheduleDialogTitle">Edit schedule</h2><button id="closeScheduleBtn" type="button" aria-label="Close schedule editor">×</button></div>
-      <div class="settings-tabs" role="tablist" aria-label="Schedule settings">
-        <button id="schedule-tab" type="button" role="tab" aria-selected="true" aria-controls="schedule-tab-panel">Schedule</button>
-        <button id="run-tab" type="button" role="tab" aria-selected="false" aria-controls="run-tab-panel" tabindex="-1">Run settings</button>
-      </div>
-        <form id="settingsForm" novalidate>
-          <div id="schedule-tab-panel" role="tabpanel" aria-labelledby="schedule-tab">
-          <label>
-            Timezone
-            <input id="timezoneInput" name="timezone" autocomplete="off">
-          </label>
-          <fieldset class="schedule-time-editor">
-            <legend>Daily send times</legend>
-            <div id="scheduleTimeInputs" class="schedule-time-inputs"></div>
-            <button id="addScheduleTimeBtn" type="button">Add time</button>
-          </fieldset>
-          <input id="scheduleInput" type="hidden" name="scheduleTimes">
-          </div>
-          <div id="run-tab-panel" role="tabpanel" aria-labelledby="run-tab" hidden>
-          <p class="hint">These run defaults apply to Codex accounts. Configure Claude and Antigravity prompts in each account’s run settings.</p>
-          <div class="grid-2">
+      <div class="dialog-pane" data-glass="pane">
+        <div class="dialog-header"><h2 id="scheduleDialogTitle">Edit schedule</h2><button id="closeScheduleBtn" type="button" class="dialog-close-btn" aria-label="Close schedule editor">×</button></div>
+        <div class="settings-tabs" data-glass-lens role="tablist" aria-label="Schedule settings">
+          <button id="schedule-tab" type="button" role="tab" aria-selected="true" aria-controls="schedule-tab-panel">Schedule</button>
+          <button id="run-tab" type="button" role="tab" aria-selected="false" aria-controls="run-tab-panel" tabindex="-1">Run settings</button>
+        </div>
+        <form id="settingsForm" class="dialog-form" novalidate>
+          <div class="dialog-scroll">
+            <div id="schedule-tab-panel" role="tabpanel" aria-labelledby="schedule-tab">
             <label>
-              Model
-              <select id="modelInput" name="model"><option value="">Automatic · prefer lowest cost</option></select>
-              <small id="modelHint">Automatic prefers Luna from each account's Codex catalog.</small>
+              Timezone
+              <input id="timezoneInput" name="timezone" autocomplete="off">
             </label>
-            <label>
-              Effort
-              <input id="effortInput" name="effort" autocomplete="off" placeholder="medium">
-            </label>
-          </div>
-          <label>
-            Scheduled prompt template
-            <textarea id="promptInput" name="promptTemplate" rows="4"></textarea>
-            <small>Use {{local_time}}, {{scheduled_time}}, or {{reason}} for values filled in when sent.</small>
-          </label>
-          <details class="console-disclosure" id="advancedSettings">
-            <summary>Advanced run settings</summary>
-            <div class="disclosure-body">
+            <fieldset class="schedule-time-editor">
+              <legend>Daily send times</legend>
+              <div id="scheduleTimeInputs" class="schedule-time-inputs"></div>
+              <button id="addScheduleTimeBtn" type="button">Add time</button>
+            </fieldset>
+            <input id="scheduleInput" type="hidden" name="scheduleTimes">
+            </div>
+            <div id="run-tab-panel" role="tabpanel" aria-labelledby="run-tab" hidden>
+            <p class="hint">These run defaults apply to Codex accounts. Configure Claude and Antigravity prompts in each account’s run settings.</p>
+            <div class="grid-2">
               <label>
-                Workspace directory
-                <input id="workspaceInput" name="workspaceDir" autocomplete="off">
+                Model
+                <select id="modelInput" name="model"><option value="">Automatic · prefer lowest cost</option></select>
+                <small id="modelHint">Automatic prefers Luna from each account's Codex catalog.</small>
               </label>
-              <div class="grid-2">
-                <label>
-                  Approval policy
-                  <input id="approvalInput" name="approvalPolicy" autocomplete="off">
-                </label>
-                <label>
-                  Summary
-                  <input id="summaryInput" name="summary" autocomplete="off">
-                </label>
-              </div>
-              <label class="checkbox-line">
-                <input id="networkInput" name="networkAccess" type="checkbox">
-                Allow network access for scheduled turns
-              </label>
-              <label class="checkbox-line">
-                <input id="skipActiveInput" name="skipIfActive" type="checkbox">
-                Skip a scheduled send while a turn is already active
+              <label>
+                Effort
+                <input id="effortInput" name="effort" autocomplete="off" placeholder="medium">
               </label>
             </div>
-          </details>
+            <label>
+              Scheduled prompt template
+              <textarea id="promptInput" name="promptTemplate" rows="4"></textarea>
+              <small>Use {{local_time}}, {{scheduled_time}}, or {{reason}} for values filled in when sent.</small>
+            </label>
+            <details class="console-disclosure" id="advancedSettings">
+              <summary>Advanced run settings</summary>
+              <div class="disclosure-body">
+                <label>
+                  Workspace directory
+                  <input id="workspaceInput" name="workspaceDir" autocomplete="off">
+                </label>
+                <div class="grid-2">
+                  <label>
+                    Approval policy
+                    <input id="approvalInput" name="approvalPolicy" autocomplete="off">
+                  </label>
+                  <label>
+                    Summary
+                    <input id="summaryInput" name="summary" autocomplete="off">
+                  </label>
+                </div>
+                <label class="checkbox-line">
+                  <input id="networkInput" name="networkAccess" type="checkbox">
+                  Allow network access for scheduled turns
+                </label>
+                <label class="checkbox-line">
+                  <input id="skipActiveInput" name="skipIfActive" type="checkbox">
+                  Skip a scheduled send while a turn is already active
+                </label>
+              </div>
+            </details>
+            </div>
+            <p id="settingsMessage" class="form-message" role="status"></p>
           </div>
-          <p id="settingsMessage" class="form-message" role="status"></p>
           <div class="dialog-actions">
             <button id="cancelScheduleBtn" type="button">Cancel</button>
             <button type="submit" class="primary">Save changes</button>
           </div>
         </form>
+      </div>
     </dialog>
 
     <dialog id="alertsDialog" class="settings-dialog alerts-dialog" aria-labelledby="alertsDialogTitle">
-      <div class="dialog-header"><h2 id="alertsDialogTitle">Configure alerts</h2><button id="closeAlertsBtn" type="button" aria-label="Close alerts editor">×</button></div>
-      <form id="alertsForm" novalidate>
-          <div id="alertsEditor">
-            <div class="alerts-heading"><h3>Telegram alerts</h3><span id="telegramStatus" class="badge neutral">Checking</span></div>
-            <div class="disclosure-body">
-              <fieldset class="alert-settings">
-                <legend>Telegram alerts</legend>
-                <div class="alert-settings-head">
-                  <p>Credentials stay in the server environment and are never sent to this browser.</p>
-                </div>
-                <label class="checkbox-line">
-                  <input id="telegramEnabledInput" name="telegramAlertsEnabled" type="checkbox">
-                  Enable Telegram alerts
-                </label>
-                <div class="telegram-quota-scope">
-                  <p class="hint">Quota windows for warnings and reset alerts</p>
-                  <div class="telegram-watch-windows" aria-label="Quota windows to watch">
-                    <label class="checkbox-line"><input id="telegramWatch5hInput" type="checkbox">5-hour window</label>
-                    <label class="checkbox-line"><input id="telegramWatchWeeklyInput" type="checkbox">Weekly window</label>
-                    <label class="checkbox-line"><input id="telegramWatchReserveInput" type="checkbox">Luna Reserve</label>
+      <div class="dialog-pane" data-glass="pane">
+        <div class="dialog-header"><h2 id="alertsDialogTitle">Configure alerts</h2><button id="closeAlertsBtn" type="button" class="dialog-close-btn" aria-label="Close alerts editor">×</button></div>
+        <form id="alertsForm" class="dialog-form" novalidate>
+          <div class="dialog-scroll">
+            <div id="alertsEditor">
+              <div class="alerts-heading"><h3>Telegram alerts</h3><span id="telegramStatus" class="badge neutral">Checking</span></div>
+              <div class="disclosure-body">
+                <fieldset class="alert-settings">
+                  <legend>Telegram alerts</legend>
+                  <div class="alert-settings-head">
+                    <p>Credentials stay in the server environment and are never sent to this browser.</p>
                   </div>
-                </div>
-                <details class="telegram-alert-section">
-                  <summary><span>Quota warnings</span><small data-alert-count="quota">3 thresholds</small></summary>
-                  <p class="hint">Warn when quota used crosses any threshold. Leave the list empty to turn warnings off.</p>
-                  <div id="telegramQuotaThresholdRows" class="telegram-alert-rows"></div>
-                  <div class="telegram-alert-actions"><button id="addTelegramQuotaThresholdBtn" type="button">Add threshold</button><span id="telegramQuotaThresholdSummary" class="hint" aria-live="polite"></span></div>
-                  <div class="telegram-rule-card"><h5>After a quota warning</h5><p class="hint">Notification times are minutes after the event; 0 sends immediately.</p><div id="telegramQuotaThresholdRulesRows" class="telegram-alert-rows"></div><button type="button" data-add-rule="quota-threshold">Add notification time</button><span id="telegramQuotaThresholdRulesSummary" class="hint" aria-live="polite"></span></div>
-                </details>
-                <details class="telegram-alert-section">
-                  <summary><span>Quota resets</span><small data-alert-count="quota-resets">Loading</small></summary>
-                  <p class="hint">Choose reminders before each reset. Times are in hours before reset; an empty list disables reminders for that window.</p>
-                  <div class="telegram-rule-card"><h5>At reset</h5><p class="hint">Notification times are minutes after the reset event; 0 sends immediately.</p><div id="telegramQuotaResetRulesRows" class="telegram-alert-rows"></div><button type="button" data-add-rule="quota-reset">Add notification time</button><span id="telegramQuotaResetRulesSummary" class="hint" aria-live="polite"></span></div>
-                  <div class="telegram-reset-windows">
-                    <div><h5>5-hour window</h5><div id="telegramReminder5hRows" class="telegram-alert-rows"></div><button type="button" data-add-reminder="5h">Add reminder</button><span id="telegramReminder5hSummary" class="hint" aria-live="polite"></span></div>
-                    <div><h5>Weekly window</h5><div id="telegramReminderWeeklyRows" class="telegram-alert-rows"></div><button type="button" data-add-reminder="weekly">Add reminder</button><span id="telegramReminderWeeklySummary" class="hint" aria-live="polite"></span></div>
-                    <div><h5>Luna Reserve</h5><div id="telegramReminderReserveRows" class="telegram-alert-rows"></div><button type="button" data-add-reminder="reserve">Add reminder</button><span id="telegramReminderReserveSummary" class="hint" aria-live="polite"></span></div>
+                  <label class="checkbox-line">
+                    <input id="telegramEnabledInput" name="telegramAlertsEnabled" type="checkbox">
+                    Enable Telegram alerts
+                  </label>
+                  <div class="telegram-quota-scope">
+                    <p class="hint">Quota windows for warnings and reset alerts</p>
+                    <div class="telegram-watch-windows" aria-label="Quota windows to watch">
+                      <label class="checkbox-line"><input id="telegramWatch5hInput" type="checkbox">5-hour window</label>
+                      <label class="checkbox-line"><input id="telegramWatchWeeklyInput" type="checkbox">Weekly window</label>
+                      <label class="checkbox-line"><input id="telegramWatchReserveInput" type="checkbox">Luna Reserve</label>
+                    </div>
                   </div>
-                </details>
-                <details class="telegram-alert-section" open>
-                  <summary><span>Reset credits</span><small data-alert-count="credits">Loading</small></summary>
-                  <p class="hint">Get reminders before unused credits expire, or when the number available changes.</p>
-                  <label class="checkbox-line"><input id="telegramResetExpiryInput" type="checkbox">Send credit expiry alerts</label>
-                  <fieldset class="telegram-expiry-reminders">
-                    <legend>Expiry reminder times</legend>
-                    <p class="hint">Default: one reminder 2 days before expiry. Reminders need a known expiry date.</p>
-                    <div id="telegramExpiryReminderRows" class="telegram-expiry-reminder-rows"></div>
-                    <div class="telegram-expiry-reminder-actions"><button id="addTelegramExpiryReminderBtn" type="button">Add reminder</button><span id="telegramExpiryReminderSummary" class="hint" aria-live="polite"></span></div>
-                  </fieldset>
-                  <h5>When the credit count changes</h5><p class="hint">Notification times are minutes after the event; 0 sends immediately.</p><div id="telegramResetCreditRulesRows" class="telegram-alert-rows"></div><div class="telegram-alert-actions"><button type="button" data-add-rule="reset-credit-count">Add notification time</button><span id="telegramResetCreditRulesSummary" class="hint" aria-live="polite"></span></div>
-                </details>
-                <details class="telegram-alert-section"><summary><span>Reserve status</span><small data-alert-count="reserve">Loading</small></summary><p class="hint">Choose notifications when Reserve becomes active or recovers. Times are minutes after the event; 0 sends immediately.</p>
-                  <div class="telegram-rule-card"><h5>Reserve active</h5><div id="telegramReserveActiveRows" class="telegram-alert-rows"></div><button type="button" data-add-rule="reserve-active">Add notification time</button><span id="telegramReserveActiveSummary" class="hint" aria-live="polite"></span></div>
-                  <div class="telegram-rule-card"><h5>Reserve recovered</h5><div id="telegramReserveRecoveredRows" class="telegram-alert-rows"></div><button type="button" data-add-rule="reserve-recovered">Add notification time</button><span id="telegramReserveRecoveredSummary" class="hint" aria-live="polite"></span></div>
-                </details>
-                <details class="telegram-alert-section"><summary><span>Failures</span><small data-alert-count="failures">Loading</small></summary><p class="hint">Choose whether to notify immediately or repeat after a delay. Times are minutes after the event; 0 sends immediately.</p>
-                  <div class="telegram-rule-card"><h5>Authentication failures</h5><div id="telegramAuthFailureRows" class="telegram-alert-rows"></div><button type="button" data-add-rule="auth-failure">Add notification time</button><span id="telegramAuthFailureSummary" class="hint" aria-live="polite"></span></div>
-                  <div class="telegram-rule-card"><h5>Scheduled turn failures</h5><div id="telegramSendFailureRows" class="telegram-alert-rows"></div><button type="button" data-add-rule="send-failure">Add notification time</button><span id="telegramSendFailureSummary" class="hint" aria-live="polite"></span></div>
-                </details>
-                <div class="button-row">
-                  <button id="telegramTestBtn" type="button">Send test alert</button>
-                  <span id="telegramMessage" class="form-message" role="status"></span>
-                </div>
-              </fieldset>
+                  <details class="telegram-alert-section">
+                    <summary><span>Quota warnings</span><small data-alert-count="quota">3 thresholds</small></summary>
+                    <p class="hint">Warn when quota used crosses any threshold. Leave the list empty to turn warnings off.</p>
+                    <div id="telegramQuotaThresholdRows" class="telegram-alert-rows"></div>
+                    <div class="telegram-alert-actions"><button id="addTelegramQuotaThresholdBtn" type="button">Add threshold</button><span id="telegramQuotaThresholdSummary" class="hint" aria-live="polite"></span></div>
+                    <div class="telegram-rule-card"><h5>After a quota warning</h5><p class="hint">Notification times are minutes after the event; 0 sends immediately.</p><div id="telegramQuotaThresholdRulesRows" class="telegram-alert-rows"></div><button type="button" data-add-rule="quota-threshold">Add notification time</button><span id="telegramQuotaThresholdRulesSummary" class="hint" aria-live="polite"></span></div>
+                  </details>
+                  <details class="telegram-alert-section">
+                    <summary><span>Quota resets</span><small data-alert-count="quota-resets">Loading</small></summary>
+                    <p class="hint">Choose reminders before each reset. Times are in hours before reset; an empty list disables reminders for that window.</p>
+                    <div class="telegram-rule-card"><h5>At reset</h5><p class="hint">Notification times are minutes after the reset event; 0 sends immediately.</p><div id="telegramQuotaResetRulesRows" class="telegram-alert-rows"></div><button type="button" data-add-rule="quota-reset">Add notification time</button><span id="telegramQuotaResetRulesSummary" class="hint" aria-live="polite"></span></div>
+                    <div class="telegram-reset-windows">
+                      <div><h5>5-hour window</h5><div id="telegramReminder5hRows" class="telegram-alert-rows"></div><button type="button" data-add-reminder="5h">Add reminder</button><span id="telegramReminder5hSummary" class="hint" aria-live="polite"></span></div>
+                      <div><h5>Weekly window</h5><div id="telegramReminderWeeklyRows" class="telegram-alert-rows"></div><button type="button" data-add-reminder="weekly">Add reminder</button><span id="telegramReminderWeeklySummary" class="hint" aria-live="polite"></span></div>
+                      <div><h5>Luna Reserve</h5><div id="telegramReminderReserveRows" class="telegram-alert-rows"></div><button type="button" data-add-reminder="reserve">Add reminder</button><span id="telegramReminderReserveSummary" class="hint" aria-live="polite"></span></div>
+                    </div>
+                  </details>
+                  <details class="telegram-alert-section" open>
+                    <summary><span>Reset credits</span><small data-alert-count="credits">Loading</small></summary>
+                    <p class="hint">Get reminders before unused credits expire, or when the number available changes.</p>
+                    <label class="checkbox-line"><input id="telegramResetExpiryInput" type="checkbox">Send credit expiry alerts</label>
+                    <fieldset class="telegram-expiry-reminders">
+                      <legend>Expiry reminder times</legend>
+                      <p class="hint">Default: one reminder 2 days before expiry. Reminders need a known expiry date.</p>
+                      <div id="telegramExpiryReminderRows" class="telegram-expiry-reminder-rows"></div>
+                      <div class="telegram-expiry-reminder-actions"><button id="addTelegramExpiryReminderBtn" type="button">Add reminder</button><span id="telegramExpiryReminderSummary" class="hint" aria-live="polite"></span></div>
+                    </fieldset>
+                    <h5>When the credit count changes</h5><p class="hint">Notification times are minutes after the event; 0 sends immediately.</p><div id="telegramResetCreditRulesRows" class="telegram-alert-rows"></div><div class="telegram-alert-actions"><button type="button" data-add-rule="reset-credit-count">Add notification time</button><span id="telegramResetCreditRulesSummary" class="hint" aria-live="polite"></span></div>
+                  </details>
+                  <details class="telegram-alert-section"><summary><span>Reserve status</span><small data-alert-count="reserve">Loading</small></summary><p class="hint">Choose notifications when Reserve becomes active or recovers. Times are minutes after the event; 0 sends immediately.</p>
+                    <div class="telegram-rule-card"><h5>Reserve active</h5><div id="telegramReserveActiveRows" class="telegram-alert-rows"></div><button type="button" data-add-rule="reserve-active">Add notification time</button><span id="telegramReserveActiveSummary" class="hint" aria-live="polite"></span></div>
+                    <div class="telegram-rule-card"><h5>Reserve recovered</h5><div id="telegramReserveRecoveredRows" class="telegram-alert-rows"></div><button type="button" data-add-rule="reserve-recovered">Add notification time</button><span id="telegramReserveRecoveredSummary" class="hint" aria-live="polite"></span></div>
+                  </details>
+                  <details class="telegram-alert-section"><summary><span>Failures</span><small data-alert-count="failures">Loading</small></summary><p class="hint">Choose whether to notify immediately or repeat after a delay. Times are minutes after the event; 0 sends immediately.</p>
+                    <div class="telegram-rule-card"><h5>Authentication failures</h5><div id="telegramAuthFailureRows" class="telegram-alert-rows"></div><button type="button" data-add-rule="auth-failure">Add notification time</button><span id="telegramAuthFailureSummary" class="hint" aria-live="polite"></span></div>
+                    <div class="telegram-rule-card"><h5>Scheduled turn failures</h5><div id="telegramSendFailureRows" class="telegram-alert-rows"></div><button type="button" data-add-rule="send-failure">Add notification time</button><span id="telegramSendFailureSummary" class="hint" aria-live="polite"></span></div>
+                  </details>
+                  <div class="button-row">
+                    <button id="telegramTestBtn" type="button">Send test alert</button>
+                    <span id="telegramMessage" class="form-message" role="status"></span>
+                  </div>
+                </fieldset>
+              </div>
             </div>
+            <p id="alertsFormMessage" class="form-message" role="status"></p>
           </div>
-        <p id="alertsFormMessage" class="form-message" role="status"></p>
-        <div class="dialog-actions">
-          <button id="cancelAlertsBtn" type="button">Cancel</button>
-          <button type="submit" class="primary">Save alerts</button>
-        </div>
-      </form>
+          <div class="dialog-actions">
+            <button id="cancelAlertsBtn" type="button">Cancel</button>
+            <button type="submit" class="primary">Save alerts</button>
+          </div>
+        </form>
+      </div>
     </dialog>
 
     <dialog id="removeAccountDialog" aria-labelledby="removeAccountTitle" aria-describedby="removeAccountHint">
-      <div class="dialog-header"><h2 id="removeAccountTitle">Remove account?</h2><button id="closeRemoveAccountBtn" type="button" aria-label="Close account removal">×</button></div>
-      <p id="removeAccountHint">This removes <strong id="removeAccountName"></strong> and its saved credentials and thread data from this server. This cannot be undone.</p>
-      <p id="removeAccountMessage" class="form-message" role="status"></p>
-      <div class="dialog-actions"><button id="cancelRemoveAccountBtn" type="button">Cancel</button><button id="confirmRemoveAccountBtn" type="button" class="danger">Remove account</button></div>
+      <div class="dialog-pane" data-glass="pane">
+        <div class="dialog-header"><h2 id="removeAccountTitle">Remove account?</h2><button id="closeRemoveAccountBtn" type="button" class="dialog-close-btn" aria-label="Close account removal">×</button></div>
+        <div class="dialog-scroll">
+          <p id="removeAccountHint">This removes <strong id="removeAccountName"></strong> and its saved credentials and thread data from this server. This cannot be undone.</p>
+          <p id="removeAccountMessage" class="form-message" role="status"></p>
+        </div>
+        <div class="dialog-actions"><button id="cancelRemoveAccountBtn" type="button">Cancel</button><button id="confirmRemoveAccountBtn" type="button" class="danger">Remove account</button></div>
+      </div>
     </dialog>
 
     <dialog id="addAccountDialog" aria-labelledby="addAccountTitle" aria-describedby="addAccountHint">
-      <form id="addAccountForm">
-        <div class="dialog-header"><h2 id="addAccountTitle">Add an account</h2><button id="closeAddAccountBtn" type="button" aria-label="Close add account">✕</button></div>
-        <p id="addAccountHint" class="hint">Give the account a name, then sign in to connect it.</p>
-        <label>Account name<input id="newAccountLabelInput" name="label" autocomplete="off" placeholder="e.g. Work" required maxlength="80" autofocus></label>
-        <label>Provider<select id="newAccountProviderInput" name="provider"><option value="codex">Codex</option><option value="claude" disabled>Claude Code</option><option value="antigravity" disabled>Antigravity</option></select></label>
-        <p id="claudeProviderHint" class="hint">Claude Code is available after the Docker quota pilot passes.</p>
-        <p id="antigravityProviderHint" class="hint" hidden>Antigravity requires the agy CLI on the server.</p>
-        <p class="hint">Scheduled sends start only after you enable them for this account.</p>
-        <p id="addAccountMessage" class="form-message" role="status"></p>
-        <div class="dialog-actions"><button id="cancelAddAccountBtn" type="button">Cancel</button><button id="addAccountBtn" type="submit" class="primary">Add account</button></div>
-      </form>
+      <div class="dialog-pane" data-glass="pane">
+        <form id="addAccountForm" class="dialog-form">
+          <div class="dialog-header"><h2 id="addAccountTitle">Add an account</h2><button id="closeAddAccountBtn" type="button" class="dialog-close-btn" aria-label="Close add account">✕</button></div>
+          <div class="dialog-scroll">
+            <p id="addAccountHint" class="hint">Give the account a name, then sign in to connect it.</p>
+            <label>Account name<input id="newAccountLabelInput" name="label" autocomplete="off" placeholder="e.g. Work" required maxlength="80" autofocus></label>
+            <label>Provider<select id="newAccountProviderInput" name="provider"><option value="codex">Codex</option><option value="claude" disabled>Claude Code</option><option value="antigravity" disabled>Antigravity</option></select></label>
+            <p id="claudeProviderHint" class="hint">Claude Code is available after the Docker quota pilot passes.</p>
+            <p id="antigravityProviderHint" class="hint" hidden>Antigravity requires the agy CLI on the server.</p>
+            <p class="hint">Scheduled sends start only after you enable them for this account.</p>
+            <p id="addAccountMessage" class="form-message" role="status"></p>
+          </div>
+          <div class="dialog-actions"><button id="cancelAddAccountBtn" type="button">Cancel</button><button id="addAccountBtn" type="submit" class="primary">Add account</button></div>
+        </form>
+      </div>
     </dialog>
 
     <script type="module" src="/app.js"></script>
