@@ -12,11 +12,16 @@ services:
       PORT: "8080"
       DATA_DIR: /data/app
       CODEX_HOME: /data/codex-home
+      ANTIGRAVITY_ACCOUNTS_DIR: /data/antigravity-accounts
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true"
       WORKSPACE_DIR: /workspace
       CLAUDE_WORKER_SOCKET: /run/claude-worker/worker.sock
       CLAUDE_QUOTA_VERIFIED_VERSION: ${CLAUDE_QUOTA_VERIFIED_VERSION:-}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      WINDOWRELAY_HA_URL: ${WINDOWRELAY_HA_URL:-}
+      WINDOWRELAY_HA_TOKEN: ${WINDOWRELAY_HA_TOKEN:-}
+      WINDOWRELAY_HA_NOTIFY_SERVICE: ${WINDOWRELAY_HA_NOTIFY_SERVICE:-}
       # Optional defense in depth behind Cloudflare Access; see "Security model" in the README.
       ADMIN_EMAILS: ${ADMIN_EMAILS:-}
       ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:-}

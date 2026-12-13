@@ -28,7 +28,7 @@ export function normalizeTokenReport(raw, previous = {}, now = Date.now()) {
 }
 
 export function emptyMetrics(provider = "codex") {
-  return { identity: null, emailFingerprint: null, dedupeKey: null, status: provider === "claude" ? "unsupported" : "unavailable",
+  return { identity: null, emailFingerprint: null, dedupeKey: null, status: provider === "codex" ? "unavailable" : "unsupported",
     updatedAt: null, attemptedAt: null, failures: 0, nextAt: null, report: null, extraUsage: null, observations: [], archives: [] };
 }
 
@@ -230,7 +230,7 @@ function costsForAccount(account, usage, now) {
   return { billing, monthlyFee: fee, extraUsage, efficiency };
 }
 
-export function buildUsageMetrics(accounts, { range = "30d", accountId = "", provider = "", now = Date.now(), claudeLive = () => true } = {}) {
+export function buildUsageMetrics(accounts, { range = "30d", accountId = "", provider = "", now = Date.now(), claudeLive = () => true, antigravityLive = () => true } = {}) {
   if (!["today", "7d", "30d", "90d", "lifetime"].includes(range)) range = "30d";
   const candidates = accounts.filter(account => (!accountId || account.id === accountId) && (!provider || account.provider === provider));
   const seen = new Map();
@@ -243,8 +243,10 @@ export function buildUsageMetrics(accounts, { range = "30d", accountId = "", pro
   }
   const rows = candidates.map(account => {
     const metrics = normalizeMetrics(account.metrics, account.provider, now);
+    const isCodex = account.provider === "codex";
     const isClaude = account.provider === "claude";
-    const report = isClaude ? null : metrics.report;
+    const isAntigravity = account.provider === "antigravity";
+    const report = isCodex ? metrics.report : null;
     const usage = rangeUsage(report, range, now);
     const duplicateOf = metrics.dedupeKey ? seen.get(`${account.provider}:${metrics.dedupeKey}`) : null;
     const stale = Boolean(metrics.updatedAt && now - Date.parse(metrics.updatedAt) > 2 * METRICS_INTERVAL_MS);
@@ -252,17 +254,17 @@ export function buildUsageMetrics(accounts, { range = "30d", accountId = "", pro
     const forecasts = Object.keys(WINDOWS).filter(key => windows[key] || metrics.observations.some(item => item.key === key))
       .map(key => quotaProjection(metrics.observations, key, {
       now, blocked: account.dashboard?.ordinaryUsageAllowed === false,
-      live: !isClaude || claudeLive(account)
+      live: isClaude ? claudeLive(account) : isAntigravity ? antigravityLive(account) : true
     }));
     const limiting = forecasts.filter(item => item.status === "at-risk").sort((a, b) => Date.parse(a.exhaustionAt) - Date.parse(b.exhaustionAt))[0]?.key || null;
     return { id: account.id, label: account.label, provider: account.provider,
-      status: isClaude ? "unsupported" : stale ? "stale" : metrics.status,
-      source: isClaude ? null : "account/usage/read", scope: "account", updatedAt: metrics.updatedAt,
+      status: !isCodex ? "unsupported" : stale ? "stale" : metrics.status,
+      source: isCodex ? "account/usage/read" : null, scope: "account", updatedAt: metrics.updatedAt,
       attemptedAt: metrics.attemptedAt, nextAt: metrics.nextAt, duplicateOf: duplicateOf !== account.id ? duplicateOf : null,
       identityVerified: Boolean(metrics.identity && !metrics.identity.startsWith("unverified:")),
-      capabilities: { tokens: !isClaude && metrics.status !== "unsupported", daily: !isClaude && Boolean(report?.dailyReported), modelBreakdown: false, reportedSpend: Boolean(metrics.extraUsage) },
+      capabilities: { tokens: isCodex && metrics.status !== "unsupported", daily: isCodex && Boolean(report?.dailyReported), modelBreakdown: false, reportedSpend: Boolean(metrics.extraUsage) },
       summary: report?.summary || Object.fromEntries(SUMMARY_KEYS.map(key => [key, null])), usage,
-      outlook: isClaude || stale || !report?.dailyReported ? { status: isClaude ? "unsupported" : stale ? "stale" : "insufficient", projectedTokens: null } : monthlyOutlook(report?.dailyUsageBuckets, now),
+      outlook: !isCodex || stale || !report?.dailyReported ? { status: !isCodex ? "unsupported" : stale ? "stale" : "insufficient", projectedTokens: null } : monthlyOutlook(report?.dailyUsageBuckets, now),
       forecasts, limitingWindow: limiting, costs: costsForAccount({ ...account, metrics }, usage, now) };
   });
   const unique = rows.filter(row => !row.duplicateOf);

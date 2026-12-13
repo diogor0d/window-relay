@@ -4,7 +4,7 @@
 
 # WindowRelay
 
-**Quota windows and scheduled messages for Codex and Claude Code.**
+**Quota windows and scheduled messages for Codex, Claude Code, and Antigravity.**
 
 One private, self-hosted console for all your accounts.
 
@@ -16,7 +16,7 @@ One private, self-hosted console for all your accounts.
 
 ---
 
-WindowRelay tracks quota windows across Codex and Claude Code accounts, sends manual and scheduled messages, resumes each account's conversation, and delivers Telegram alerts.
+WindowRelay tracks quota windows across Codex, Claude Code, and Antigravity accounts, sends manual and scheduled messages, resumes each account's conversation, and delivers Telegram alerts.
 
 Choose shared daily send times or per-account overrides. The dashboard shows remaining quota, reported reset times, quota history, and run outcomes. Each scheduled slot is deduplicated per account.
 
@@ -137,6 +137,16 @@ The November 8, 2026 pilot on Linux arm64 / Node 22 verified Claude Code `2.1.30
 
 Back up the worker's account volume separately if you want to preserve its credentials and conversations. Treat that backup as a password store. The shared worker socket is an admin interface for the dashboard.
 
+### Antigravity accounts
+
+Antigravity runs directly through the pinned `agy` CLI inside `codex-window-runner` (no extra worker container). Each account uses an isolated `HOME` directory under `ANTIGRAVITY_ACCOUNTS_DIR` (`/data/antigravity-accounts/<account-id>`) and its own empty working directory.
+
+In **Accounts**, choose **Sign in**, open **Continue to Google**, and paste the authorization code or full callback URL Google shows into the dashboard. The server runs `agy login --no-browser` and never saves the authorization URL, code, or raw CLI output to `store.json` or Activity.
+
+Scheduled and manual pings run in headless `--mode plan` with `toolPermission: "strict"`, `allowNonWorkspaceAccess: false`, `useG1Credits: false`, and `--disable-slash-commands`, and resume each account's persistent `conversation_id`. By default, WindowRelay picks the lowest-cost Gemini model (starting the Gemini 5-hour window on your shared schedule, e.g. `06:00, 11:00, 16:00, 21:00`). You can override the model per account in **Accounts → Edit run settings** (picking a Claude/GPT model tracks and pings the Claude & GPT quota pool instead).
+
+Quota is read passively via `agy usage --json` every 20 minutes (reusing a successful `agy login --status` check for an hour to limit binary launches) and right after completed sends. Antigravity does not expose an account-wide token report, so its token counter stays **Unavailable** while quota history, projections, Telegram alerts, and Home Assistant quota recovery all work.
+
 ## Account analytics
 
 **Usage** has Quota & projections, Tokens, and Costs views. Provider and account filters apply to the Usage workspace. Collection is independent of scheduled sends and uses the existing services; no device collectors are required.
@@ -187,6 +197,8 @@ Environment variables (defaults shown are the in-container values):
 | `DATA_DIR` | `/data/app` | Service state (`store.json`, history) |
 | `CODEX_HOME` | `/data/codex-home` | Default account's Codex home |
 | `CODEX_ACCOUNTS_DIR` | `/data/codex-accounts` | Codex homes for additional accounts |
+| `ANTIGRAVITY_ACCOUNTS_DIR` | `/data/antigravity-accounts` | Isolated HOME directories for Antigravity accounts |
+| `ANTIGRAVITY_BINARY` | `agy` | Path or name of the Antigravity CLI binary |
 | `WORKSPACE_DIR` | `/workspace` | Codex cwd and writable root |
 | `CLAUDE_WORKER_SOCKET` | `/run/claude-worker/worker.sock` in Compose | Private socket shared with the optional Claude worker |
 | `CLAUDE_QUOTA_VERIFIED_VERSION` | unset | Enable Claude only when it matches the CLI version that passed the live quota pilot |
@@ -228,6 +240,22 @@ Reminders require a reported future reset/expiry date. They are checked every mi
 Adaptive polling ranges from one minute during active consumption to ten minutes after long idle periods, so detection can lag by that interval; app-server notifications are processed immediately. Notification schedules are checked every minute. A future notification never holds up one that is due now. Messages include the account and event; delayed follow-ups include the original event's report time. Pending messages are persisted without credentials and retried with exponential backoff after transient Telegram failures. Delivery is at least once: a crash immediately after Telegram accepts a message can cause it to be sent again after restart, because Telegram has no idempotency key for `sendMessage`.
 
 Bot credentials remain server-side, are removed from Codex subprocess environments, and are not returned by the API or saved in `store.json`. Telegram still receives account labels and the alert facts included in each message, so use a private destination and choose labels appropriate for that disclosure.
+
+### Quota recovery via Home Assistant
+
+WindowRelay can send **Quota available again** to one Home Assistant Companion device. An enabled account must first report exhausted included quota. A later successful quota read must clear its known limits. If Claude is waiting to start a new session, an explicit inactive session and a current weekly reading can confirm recovery. Detection uses the existing polling cadence.
+
+Set these three values in the runner's ignored `.env` to opt in, then recreate the runner when deploying:
+
+| Setting | Value |
+| --- | --- |
+| `WINDOWRELAY_HA_URL` | Home Assistant origin reachable from the runner. Use HTTPS or a trusted private network. |
+| `WINDOWRELAY_HA_TOKEN` | Home Assistant long-lived access token whose user can call the notification action. |
+| `WINDOWRELAY_HA_NOTIFY_SERVICE` | Companion action name such as `mobile_app_my_iphone`. Drop the `notify.` prefix shown in Home Assistant. |
+
+Home Assistant receives the account label, provider, and Nest account link. WindowRelay keeps the token in the runner environment and removes it from Codex subprocess environments. The account link uses `nest://relay?account=…`. Verify its tap and Watch mirroring on the intended device. [Home Assistant REST actions](https://contributors.home-assistant.io/core/internals/rest-api/#post-apiservicesdomainservice) · [Companion notification options](https://companion.home-assistant.io/docs/notifications/notifications-basic/#opening-a-url)
+
+One pending alert per account survives runner restarts for up to ten minutes. Retry waits for a successful quota read after restart and uses the same Companion tag so a repeated delivery can replace the existing notification. **Home Assistant accepted a quota recovery alert** in Activity records the REST action response. Device delivery is a separate check.
 
 ## Operations
 

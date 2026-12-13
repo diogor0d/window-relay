@@ -22,8 +22,12 @@ test("reads the shared windows across midnight and New Year, excluding model-spe
     primary: { usedPercent: 18, resetsAt: Date.parse("2027-01-01T00:15:00Z") / 1000, windowDurationMins: 300 },
     secondary: { usedPercent: 82, resetsAt: Date.parse("2027-01-04T13:00:00Z") / 1000, windowDurationMins: 10080 }
   });
-  assert.equal(parseClaudeUsage(screen.replace(/██████  18% used\nResets 12:15am \(UTC\)/, "No active session"), now).primary, null);
-  assert.equal(parseClaudeUsage(screen.slice(screen.indexOf("Current week (all models)")), now).primary, null);
+  const inactive = parseClaudeUsage(screen.replace(/██████  18% used\nResets 12:15am \(UTC\)/, "No active session"), now);
+  assert.equal(inactive.primary, null);
+  assert.equal(inactive.sessionInactive, true);
+  const omitted = parseClaudeUsage(screen.slice(screen.indexOf("Current week (all models)")), now);
+  assert.equal(omitted.primary, null);
+  assert.equal(omitted.sessionInactive, undefined);
 });
 
 test("rejects cached, ambiguous, malformed, and non-UTC readings", () => {

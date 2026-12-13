@@ -1,4 +1,4 @@
-const CACHE_NAME = "window-relay-shell-v59";
+const CACHE_NAME = "window-relay-shell-v60";
 const SHELL_PATHS = [
   "/",
   "/styles.css",

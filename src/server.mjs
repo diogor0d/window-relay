@@ -12,9 +12,30 @@ import { normalizeTelegramSettings, patchTelegramSettings, TELEGRAM_EVENT_TYPES,
 import { adaptivePollingInterval, appendUsageSample, latestUsageActivityAt, normalizeUsageHistory, observedUsageKeys } from "./usage-history.mjs";
 import { chooseModel, readModelCatalog } from "./models.mjs";
 import { CLAUDE_POLL_MS, CLAUDE_SESSION_ID, ClaudeError, claudeClient } from "./claude-client.mjs";
+import {
+  ANTIGRAVITY_AUTH_TIMEOUT_MS,
+  ANTIGRAVITY_CONVERSATION_ID,
+  ANTIGRAVITY_MODELS_TIMEOUT_MS,
+  ANTIGRAVITY_POLL_MS,
+  ANTIGRAVITY_REPLY_LIMIT,
+  ANTIGRAVITY_RUN_TIMEOUT_MS,
+  ANTIGRAVITY_SAFE_SETTINGS,
+  ANTIGRAVITY_USAGE_TIMEOUT_MS,
+  AntigravityError,
+  antigravityEnv,
+  antigravityPoolForModel,
+  chooseAntigravityModel,
+  parseAntigravityAuthStatus,
+  parseAntigravityModels,
+  parseAntigravityRunResult,
+  parseAntigravityUsage,
+  runAntigravityCli
+} from "./antigravity.mjs";
+import { beginAntigravityLogin } from "./antigravity-login.mjs";
 import { bindMetricsIdentity, buildUsageMetrics, emptyMetrics, normalizeBilling, normalizeExtraUsage, normalizeMetrics, recordQuotaObservations, updateBilling } from "./usage-metrics.mjs";
 import { createMetricsCollector } from "./metrics-collector.mjs";
 import { createAccessGate, readAccessConfig } from "./access-auth.mjs";
+import { normalizeQuotaRecovery, notifyQuotaRecovered, quotaAvailability, readRecoveryNotifier, RECOVERY_ALERT_TTL_MS } from "./quota-recovery.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, "..");
@@ -25,11 +46,19 @@ const DATA_DIR = process.env.DATA_DIR || path.join(ROOT_DIR, "data");
 const STORE_PATH = path.join(DATA_DIR, "store.json");
 const CODEX_HOME = process.env.CODEX_HOME || path.join(DATA_DIR, "codex-home");
 const ACCOUNTS_DIR = process.env.CODEX_ACCOUNTS_DIR || path.join(path.dirname(CODEX_HOME), "codex-accounts");
+const ANTIGRAVITY_ACCOUNTS_DIR = process.env.ANTIGRAVITY_ACCOUNTS_DIR || path.join(path.dirname(CODEX_HOME), "antigravity-accounts");
+const ANTIGRAVITY_BINARY = process.env.ANTIGRAVITY_BINARY || "agy";
 const DEFAULT_WORKSPACE_DIR = process.env.WORKSPACE_DIR || "/workspace";
 const SERVICE_NAME = "codex-window-runner";
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID || "";
 const claude = claudeClient(process.env.CLAUDE_WORKER_SOCKET, process.env.CLAUDE_QUOTA_VERIFIED_VERSION);
+let recoveryNotifier = null;
+try {
+  recoveryNotifier = readRecoveryNotifier(process.env);
+} catch (error) {
+  console.warn(error.message);
+}
 
 process.env.TZ ||= "Europe/Lisbon";
 
@@ -37,6 +66,7 @@ const DEFAULT_PROMPT = `Scheduled Codex window ping at {{local_time}}.
 
 Continue the active goal in this thread. If no goal is set, summarize current state and ask me to set one. Prefer small, reversible progress. Do not start unrelated work. Stop and ask before destructive actions, credential handling, broad network access, or anything requiring approval.`;
 const CLAUDE_PROMPT = "Scheduled Claude window ping at {{local_time}}. Reply with a short acknowledgment.";
+const ANTIGRAVITY_PROMPT = "Scheduled Antigravity window ping at {{local_time}}. Reply with a short acknowledgment.";
 
 const ANSI_ESCAPE_RE = /[\u001B\u009B][[\]()#;?]*(?:(?:(?:[a-zA-Z\d]*(?:;[a-zA-Z\d]*)*)?\u0007)|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g;
 const VALID_APPROVAL_POLICIES = new Set(["untrusted", "on-failure", "on-request", "granular", "never"]);
@@ -70,7 +100,7 @@ const DEFAULT_STORE = {
   version: 1,
   settings: {
     timezone: "Europe/Lisbon",
-    scheduleTimes: ["08:00", "13:05", "18:10", "23:15"],
+    scheduleTimes: ["06:00", "11:00", "16:00", "21:00"],
     schedulerEnabled: true,
     promptTemplate: DEFAULT_PROMPT,
     model: "",
@@ -122,12 +152,28 @@ const accountProcesses = new Map();
 const claudeRuns = new Map();
 const claudeQuota = new Map();
 const claudeRefreshes = new Map();
+const antigravityActive = new Map();
+const antigravityLogins = new Map();
+const antigravityRuns = new Map();
+const antigravityQuota = new Map();
+const antigravityRefreshes = new Map();
+const antigravityModelsCache = new Map();
+const antigravityModelsRequests = new Map();
+const antigravityVerifiedAt = new Map();
+const antigravityIdentities = new Map();
+const ANTIGRAVITY_AUTH_REUSE_MS = 60 * 60_000;
+let antigravityAvailableCache = { checkedAt: 0, available: false, version: null };
+let antigravityAvailabilityPromise = null;
 let stateRefreshPromise = null;
 let authStatusBroadcastPromise = null;
 let telegramFlushPromise = null;
 let telegramSendingItemId = null;
-let telegramRetryTimer = null;
+let alertRetryTimer = null;
+let quotaRecoveryFlushPromise = null;
+// Restored outbox entries wait for a successful quota read in this server process.
+const confirmedQuotaRecoveries = new WeakMap();
 let claudeRefreshTimer = null;
+let antigravityRefreshTimer = null;
 let shuttingDown = false;
 const refreshAccountMetrics = createMetricsCollector({
   read: (account, method, params) => getAppServer(account.id).send(method, params, 30000),
@@ -175,6 +221,7 @@ function createAccount(label = "New account", provider = "codex") {
     label,
     enabled: provider === "codex",
     ...(provider === "codex" ? { codeHome: path.join(ACCOUNTS_DIR, id) } : {}),
+    ...(provider === "antigravity" ? { antigravityHome: path.join(ANTIGRAVITY_ACCOUNTS_DIR, id) } : {}),
     settings: {},
     createdAt: nowIso(),
     updatedAt: nowIso(),
@@ -233,6 +280,13 @@ function effectiveSettings(account) {
       promptTemplate: account.settings.promptTemplate || CLAUDE_PROMPT
     };
   }
+  if (account?.provider === "antigravity") {
+    return {
+      scheduleTimes: account.settings.scheduleTimes || store.settings.scheduleTimes,
+      promptTemplate: account.settings.promptTemplate || ANTIGRAVITY_PROMPT,
+      model: account.settings.model || ""
+    };
+  }
   return { ...store.settings, ...(account?.settings || {}) };
 }
 
@@ -259,15 +313,23 @@ function normalizeAccount(account, fallback = defaultAccount()) {
     usageHistory: normalizeUsageHistory(account?.usageHistory),
     metrics: normalizeMetrics(account?.metrics, account?.provider),
     billing: normalizeBilling(account?.billing),
-    usageObservedAt: normalizeUsageObservedAt(account?.usageObservedAt)
+    usageObservedAt: normalizeUsageObservedAt(account?.usageObservedAt),
+    quotaRecovery: recoveryNotifier && account?.enabled !== false ? normalizeQuotaRecovery(account?.quotaRecovery) : null
   };
   normalized.updatedAt ||= nowIso();
   normalized.createdAt ||= normalized.updatedAt;
-  normalized.provider = account?.provider === "claude" ? "claude" : "codex";
+  normalized.provider = ["claude", "antigravity"].includes(account?.provider) ? account.provider : "codex";
   if (normalized.provider === "claude") {
     delete normalized.codeHome;
+    delete normalized.antigravityHome;
     delete normalized.settings.model;
     delete normalized.settings.workspaceDir;
+  } else if (normalized.provider === "antigravity") {
+    delete normalized.codeHome;
+    delete normalized.settings.workspaceDir;
+    normalized.antigravityHome = account?.antigravityHome || path.join(ANTIGRAVITY_ACCOUNTS_DIR, normalized.id);
+  } else {
+    delete normalized.antigravityHome;
   }
   return normalized;
 }
@@ -308,9 +370,15 @@ function publicAccount(account) {
     enabled: account.enabled,
     isSelected: account.id === store.selectedAccountId,
     auth,
-    appServer: { running: account.provider === "claude" ? claudeRuns.has(account.id) : getAppServer(account.id, false)?.running || false },
+    appServer: {
+      running: account.provider === "claude" ? claudeRuns.has(account.id)
+        : account.provider === "antigravity" ? antigravityRuns.has(account.id)
+          : getAppServer(account.id, false)?.running || false
+    },
     ...(account.provider === "claude" ? {
       quotaStatus: claudeQuotaStatus(account)
+    } : account.provider === "antigravity" ? {
+      quotaStatus: antigravityQuotaStatus(account)
     } : {}),
     settings: clone(account.settings || {}),
     billing: clone(account.billing || []),
@@ -389,12 +457,27 @@ async function ensureDirs() {
 
 async function ensureAccountDirs(account) {
   if (account.provider === "claude" || deletingAccountIds.has(account.id)) return;
+  if (account.provider === "antigravity") {
+    const home = account.antigravityHome || path.join(ANTIGRAVITY_ACCOUNTS_DIR, account.id);
+    account.antigravityHome = home;
+    await mkdir(path.join(home, "work"), { recursive: true, mode: 0o700 });
+    return;
+  }
   await mkdir(account.codeHome, { recursive: true });
   if (deletingAccountIds.has(account.id)) return;
   const configPath = path.join(account.codeHome, "config.toml");
   if (!existsSync(configPath)) {
     await writeFile(configPath, 'cli_auth_credentials_store = "file"\n', { mode: 0o600 });
   }
+}
+
+async function removeAntigravityHome(home) {
+  if (!home) return false;
+  const resolved = path.resolve(home);
+  const allowedRoot = path.resolve(ANTIGRAVITY_ACCOUNTS_DIR);
+  if (resolved === allowedRoot || !resolved.startsWith(allowedRoot + path.sep)) return false;
+  await rm(resolved, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  return true;
 }
 
 async function removeAccountHome(codeHome) {
@@ -537,7 +620,7 @@ function normalizeStore() {
   reconcileScheduledRuns();
 }
 
-// Writes the whole store now. Callers that need durability (user actions, the Telegram outbox) await this.
+// Writes the whole store now. Callers that need durability (user actions and alert delivery) await this.
 // Calls made while a write is still queued share it, because that write serialises the latest state.
 function saveStore() {
   if (queuedStoreSave) return queuedStoreSave;
@@ -686,6 +769,8 @@ function telegramItemCurrent(item) {
   const account = store.accounts.find((account) => account.id === item.accountId);
   if (!account || deletingAccountIds.has(account.id)) return false;
   if (account.provider === "claude" && !claudeQuotaStatus(account).live
+    && (item.quotaReminder || item.alert?.event.type.startsWith("quota-"))) return false;
+  if (account.provider === "antigravity" && !antigravityQuotaStatus(account).live
     && (item.quotaReminder || item.alert?.event.type.startsWith("quota-"))) return false;
   if (item.resetReminder || item.quotaReminder) return Boolean(pendingTelegramReminder(item, account));
   if (!item.alert) return true; // Messages already queued by an older release.
@@ -856,6 +941,73 @@ function queueAccountQuotaAlerts(account, previousDashboard) {
   queueAccountWindowReminders(account);
 }
 
+function observeQuotaRecovery(account, sessionInactive = false) {
+  if (!recoveryNotifier || shuttingDown || !account.enabled || deletingAccountIds.has(account.id) || !store.accounts.includes(account)) return;
+  confirmedQuotaRecoveries.delete(account);
+  const previous = account.quotaRecovery;
+  const now = Date.now();
+  const reading = quotaAvailability(account.provider, account.dashboard, previous, sessionInactive, now);
+  if (reading.state === "blocked") {
+    if (!previous || previous.recoveredAt || previous.requiresOrdinaryAllowed !== reading.requiresOrdinaryAllowed
+      || previous.durations.join(",") !== reading.durations.join(",")) {
+      account.quotaRecovery = { durations: reading.durations, requiresOrdinaryAllowed: reading.requiresOrdinaryAllowed,
+        recoveredAt: null, retryAt: null };
+      void saveStore().catch(() => {});
+    }
+  } else if (reading.state === "available" && previous) {
+    confirmedQuotaRecoveries.set(account, sessionInactive);
+    if (!previous.recoveredAt) {
+      account.quotaRecovery = { ...previous, recoveredAt: now };
+      void saveStore().catch(() => {});
+    }
+    void flushQuotaRecoveries();
+  }
+}
+
+function canDeliverQuotaRecovery(account, now) {
+  const recovery = account.quotaRecovery;
+  return Boolean(account.enabled && !deletingAccountIds.has(account.id) && recovery?.recoveredAt
+    && now < recovery.recoveredAt + RECOVERY_ALERT_TTL_MS && !(recovery.retryAt > now)
+    && authStatusCacheByAccount.get(account.id)?.status.loggedIn && confirmedQuotaRecoveries.has(account)
+    && (account.provider !== "claude" || claudeQuotaStatus(account).live)
+    && (account.provider !== "antigravity" || antigravityQuotaStatus(account).live)
+    && quotaAvailability(account.provider, account.dashboard, recovery, confirmedQuotaRecoveries.get(account), now).state === "available");
+}
+
+function flushQuotaRecoveries() {
+  if (!recoveryNotifier || quotaRecoveryFlushPromise || shuttingDown) return quotaRecoveryFlushPromise;
+  quotaRecoveryFlushPromise = (async () => {
+    for (const account of store.accounts) {
+      const observedAt = account.quotaRecovery?.recoveredAt;
+      if (observedAt && observedAt + RECOVERY_ALERT_TTL_MS <= Date.now()) {
+        account.quotaRecovery = null;
+        markStoreDirty();
+      }
+    }
+    while (!shuttingDown) {
+      const account = store.accounts.find(account => canDeliverQuotaRecovery(account, Date.now()));
+      if (!account) break;
+      const pending = account.quotaRecovery;
+      await saveStore();
+      if (shuttingDown || !store.accounts.includes(account) || account.quotaRecovery !== pending
+        || !canDeliverQuotaRecovery(account, Date.now())) continue;
+      const result = await notifyQuotaRecovered(recoveryNotifier, account);
+      if (account.quotaRecovery === pending) {
+        account.quotaRecovery = result.status === "retry"
+          ? { ...pending, retryAt: Math.max(Date.now() + 60_000, result.retryAt || 0) } : null;
+        await saveStore();
+      }
+      const message = result.status === "accepted" ? "Home Assistant accepted a quota recovery alert"
+        : result.status === "retry" ? "Home Assistant quota recovery alert deferred" : "Home Assistant rejected a quota recovery alert";
+      addActivity("home-assistant", result.status === "accepted" ? "info" : "warn", message,
+        { accountId: account.id, httpStatus: result.httpStatus ?? null });
+    }
+  })().catch(() => {
+    addActivity("home-assistant", "error", "Could not persist a quota recovery alert");
+  }).finally(() => { quotaRecoveryFlushPromise = null; });
+  return quotaRecoveryFlushPromise;
+}
+
 function queueAccountResetReminders(account) {
   if (deletingAccountIds.has(account.id)) return;
   const sent = pruneResetReminderState(store.telegramAlertState.resetReminders[account.id]);
@@ -882,6 +1034,7 @@ function queueResetReminders() {
 function queueAccountWindowReminders(account) {
   if (deletingAccountIds.has(account.id)) return;
   if (account.provider === "claude" && !claudeQuotaStatus(account).live) return;
+  if (account.provider === "antigravity" && !antigravityQuotaStatus(account).live) return;
   const sent = store.telegramAlertState.quotaReminders[account.id] ||= {};
   for (const event of buildQuotaResetReminderEvents(account.dashboard, store.settings, sent)) {
     if (store.telegramAlertOutbox.some((item) => !item.deliveredAt && item.accountId === account.id
@@ -954,12 +1107,14 @@ function workspaceCwd() {
 }
 
 function codexEnv(account = getAccount()) {
-  return withoutTelegramCredentials({
+  const env = withoutTelegramCredentials({
     ...process.env,
     CODEX_HOME: account?.codeHome || CODEX_HOME,
     NO_COLOR: "1",
     TERM: "dumb"
   });
+  delete env.WINDOWRELAY_HA_TOKEN;
+  return env;
 }
 
 function trackAccountProcess(accountId, child) {
@@ -1070,7 +1225,8 @@ function markAuthValidated(account) {
     authIssue: false,
     mode: account.provider,
     detail: account.provider === "claude" ? "Signed in to Claude Code"
-      : previous?.authIssue ? "Logged in (live request verified)" : previous?.detail || "Logged in",
+      : account.provider === "antigravity" ? "Signed in to Antigravity"
+        : previous?.authIssue ? "Logged in (live request verified)" : previous?.detail || "Logged in",
     code: 0
   };
   authStatusCacheByAccount.set(account.id, { checkedAt: Date.now(), status });
@@ -1090,20 +1246,27 @@ async function getAuthStatus(accountOrId = store.selectedAccountId, force = fals
   const refresh = (async () => {
     const interpreted = account.provider === "claude"
       ? await probeClaudeAuth(account)
-      : interpretCodexLoginStatus(await runCodex(["login", "status"], { account, timeoutMs: 20000 }));
+      : account.provider === "antigravity"
+        ? await probeAntigravityAuth(account)
+        : interpretCodexLoginStatus(await runCodex(["login", "status"], { account, timeoutMs: 20000 }));
     if (!interpreted) return authStatusCacheByAccount.get(account.id)?.status || unknownAuthStatus();
     if (deletingAccountIds.has(account.id) || !store.accounts.some(item => item.id === account.id)) return unknownAuthStatus();
     authStatusProbeAtByAccount.set(account.id, Date.now());
     const previous = authStatusCacheByAccount.get(account.id)?.status;
-    let status = account.provider === "claude" ? interpreted : mergeAuthenticationProbe(previous, interpreted);
-    if (account.provider === "claude") {
+    const isManagedCli = account.provider === "claude" || account.provider === "antigravity";
+    let status = isManagedCli ? interpreted : mergeAuthenticationProbe(previous, interpreted);
+    if (isManagedCli) {
       if (interpreted.probeUnavailable) {
         status = { ...(previous || unknownAuthStatus()), probeUnavailable: true, detail: interpreted.detail };
       } else if (previous?.authIssue && interpreted.loggedIn) {
         status = { ...previous, credentialPresent: true, probeUnavailable: false };
       }
       if (!status.probeUnavailable && !status.loggedIn) {
-        claudeQuota.set(account.id, { ...claudeQuota.get(account.id), live: false, detail: status.detail });
+        if (account.provider === "claude") {
+          claudeQuota.set(account.id, { ...claudeQuota.get(account.id), live: false, detail: status.detail });
+        } else {
+          antigravityQuota.set(account.id, { ...antigravityQuota.get(account.id), live: false, detail: status.detail });
+        }
       }
     }
     const next = {
@@ -1133,8 +1296,8 @@ async function probeClaudeAuth(account) {
 
 function refreshAuthStatusesInBackground() {
   const staleAccounts = store.accounts.filter((account) => {
-    // Claude checks its sign-in as part of the independent quota poll.
-    if (account.provider === "claude") return false;
+    // Claude and Antigravity check sign-in inside their independent quota polls to avoid extra large-binary launches.
+    if (account.provider === "claude" || account.provider === "antigravity") return false;
     // Each probe launches a Codex CLI process. Quota reads and app-server errors surface
     // sign-in problems in between, and sign-in/sign-out actions force a fresh probe.
     const cached = authStatusCacheByAccount.get(account.id);
@@ -1406,7 +1569,7 @@ function getAppServer(accountId = store.selectedAccountId, create = true) {
   if (!accountId) {
     return null;
   }
-  if (create && requireAccount(accountId).provider === "claude") {
+  if (create && requireAccount(accountId).provider !== "codex") {
     const error = new Error("This operation is available for Codex accounts.");
     error.statusCode = 422;
     throw error;
@@ -1489,6 +1652,7 @@ async function refreshAccountState(account, forceMetrics = false) {
     outcome.loggedIn = true;
     markAuthValidated(account);
     clearAuthenticationFailure(account);
+    observeQuotaRecovery(account);
     queueAccountQuotaAlerts(account, previousDashboard);
   } catch (error) {
     if (deletingAccountIds.has(account.id) || !store.accounts.some(item => item.id === account.id)) return outcome;
@@ -1561,6 +1725,7 @@ function refreshClaudeAccount(account, force = false) {
       const previousDashboard = account.dashboard;
       account.metrics ||= emptyMetrics("claude");
       if (typeof response.identity === "string" && /^[a-f0-9]{64}$/.test(response.identity)) {
+        if (account.metrics.identity && account.metrics.identity !== `claude:${response.identity}`) account.quotaRecovery = null;
         bindMetricsIdentity(account.metrics, `claude:${response.identity}`, response.identity);
       }
       account.metrics.status = "unsupported";
@@ -1572,6 +1737,7 @@ function refreshClaudeAccount(account, force = false) {
       result.updatedAt = recorded.updatedAt;
       markAuthValidated(account);
       clearAuthenticationFailure(account);
+      observeQuotaRecovery(account, response.rateLimits.sessionInactive === true);
       queueAccountQuotaAlerts(account, previousDashboard);
       markStoreDirty();
     } catch (error) {
@@ -1591,6 +1757,241 @@ function refreshClaudeAccount(account, force = false) {
   return refresh;
 }
 
+function antigravityHttpError(error) {
+  if (!(error instanceof AntigravityError)) return error;
+  error.statusCode = error.code === "busy" ? 409
+    : error.code === "unavailable" ? 503 : 422;
+  return error;
+}
+
+async function checkAntigravityAvailable(force = false) {
+  const ttl = antigravityAvailableCache.available ? 10 * 60_000 : 60_000;
+  if (!force && Date.now() - antigravityAvailableCache.checkedAt < ttl) {
+    return antigravityAvailableCache.available;
+  }
+  if (antigravityAvailabilityPromise) return antigravityAvailabilityPromise;
+  antigravityAvailabilityPromise = (async () => {
+    try {
+      const result = await runAntigravityCli(["--version"], {
+        binary: ANTIGRAVITY_BINARY,
+        cwd: ROOT_DIR,
+        env: antigravityEnv(DATA_DIR),
+        timeoutMs: 8_000,
+        abortOnAuthPrompt: false
+      });
+      const version = result.code === 0 ? /^([0-9]+\.[0-9]+\.[0-9]+[^\s]*)/.exec(result.stdout.trim())?.[1] : null;
+      antigravityAvailableCache = { checkedAt: Date.now(), available: Boolean(version), version };
+    } catch {
+      antigravityAvailableCache = { checkedAt: Date.now(), available: false, version: null };
+    }
+    return antigravityAvailableCache.available;
+  })().finally(() => {
+    antigravityAvailabilityPromise = null;
+  });
+  return antigravityAvailabilityPromise;
+}
+
+async function antigravityContext(account) {
+  await ensureAccountDirs(account);
+  const home = account.antigravityHome || path.join(ANTIGRAVITY_ACCOUNTS_DIR, account.id);
+  const cwd = path.join(home, "work");
+  return { home, cwd, env: antigravityEnv(home) };
+}
+
+function antigravitySingleOperation(accountId, action, execute) {
+  if (antigravityActive.has(accountId)) throw new AntigravityError("busy");
+  const controller = new AbortController();
+  const done = Promise.resolve().then(() => execute(controller.signal)).finally(() => {
+    if (antigravityActive.get(accountId)?.done === done) antigravityActive.delete(accountId);
+  });
+  antigravityActive.set(accountId, { action, controller, done, removing: false });
+  return done;
+}
+
+async function interruptPassiveAntigravityOperation(accountId) {
+  const previous = antigravityActive.get(accountId);
+  if (previous && !previous.removing && ["status", "usage", "models"].includes(previous.action)) {
+    previous.controller.abort();
+    await previous.done.catch(() => {});
+  }
+}
+
+async function probeAntigravityAuth(account) {
+  if (!(await checkAntigravityAvailable())) {
+    return { ...unknownAuthStatus(), detail: new AntigravityError("unavailable").message, probeUnavailable: true };
+  }
+  try {
+    return await antigravitySingleOperation(account.id, "status", async (signal) => {
+      const context = await antigravityContext(account);
+      const result = await runAntigravityCli(["--log-file", "/dev/null", "login", "--status"], {
+        binary: ANTIGRAVITY_BINARY,
+        cwd: context.cwd,
+        env: context.env,
+        timeoutMs: ANTIGRAVITY_AUTH_TIMEOUT_MS,
+        signal,
+        abortOnAuthPrompt: false
+      });
+      const parsed = parseAntigravityAuthStatus(result);
+      if (parsed.loggedIn) {
+        antigravityVerifiedAt.set(account.id, Date.now());
+        if (parsed.identity) antigravityIdentities.set(account.id, parsed.identity);
+      } else if (!parsed.probeUnavailable) {
+        antigravityVerifiedAt.delete(account.id);
+        antigravityIdentities.delete(account.id);
+      }
+      const { identity: _identity, ...status } = parsed;
+      return status;
+    });
+  } catch (error) {
+    if (error.code === "busy" || error.code === "interrupted") return null;
+    if (error.timedOut) {
+      return { ...unknownAuthStatus(), detail: new AntigravityError("auth-timeout").message, probeUnavailable: true };
+    }
+    return { ...unknownAuthStatus(), detail: error.message, probeUnavailable: true };
+  }
+}
+
+async function requireAntigravityAuth(account, signal, { reuseRecent = false } = {}) {
+  if (reuseRecent && Date.now() - (antigravityVerifiedAt.get(account.id) || 0) < ANTIGRAVITY_AUTH_REUSE_MS) {
+    return antigravityIdentities.get(account.id) || null;
+  }
+  const context = await antigravityContext(account);
+  const result = await runAntigravityCli(["--log-file", "/dev/null", "login", "--status"], {
+    binary: ANTIGRAVITY_BINARY,
+    cwd: context.cwd,
+    env: context.env,
+    timeoutMs: ANTIGRAVITY_AUTH_TIMEOUT_MS,
+    signal,
+    abortOnAuthPrompt: false
+  }).catch((error) => {
+    if (error.code === "timeout") throw new AntigravityError("auth-timeout");
+    throw error;
+  });
+  const parsed = parseAntigravityAuthStatus(result);
+  if (parsed.probeUnavailable) throw new AntigravityError("unavailable", parsed.detail);
+  if (!parsed.loggedIn) {
+    antigravityVerifiedAt.delete(account.id);
+    antigravityIdentities.delete(account.id);
+    throw new AntigravityError("signed-out");
+  }
+  antigravityVerifiedAt.set(account.id, Date.now());
+  if (parsed.identity) antigravityIdentities.set(account.id, parsed.identity);
+  return parsed.identity || null;
+}
+
+async function readAntigravityModels(account, force = false) {
+  if (!(await checkAntigravityAvailable())) throw antigravityHttpError(new AntigravityError("unavailable"));
+  const cached = antigravityModelsCache.get(account.id);
+  if (!force && cached && Date.now() - cached.loadedAt < 300_000) {
+    return cached.data;
+  }
+  if (antigravityModelsRequests.has(account.id)) {
+    return antigravityModelsRequests.get(account.id);
+  }
+  const request = (async () => {
+    const previous = antigravityActive.get(account.id);
+    if (previous && !previous.removing && ["status", "usage"].includes(previous.action)) {
+      await previous.done.catch(() => {});
+    }
+    return antigravitySingleOperation(account.id, "models", async (signal) => {
+      await requireAntigravityAuth(account, signal, { reuseRecent: true });
+      const context = await antigravityContext(account);
+      const result = await runAntigravityCli(["--log-file", "/dev/null", "models"], {
+        binary: ANTIGRAVITY_BINARY,
+        cwd: context.cwd,
+        env: context.env,
+        timeoutMs: ANTIGRAVITY_MODELS_TIMEOUT_MS,
+        signal
+      });
+      const data = parseAntigravityModels(result.stdout);
+      if (!data.length) throw new AntigravityError("unavailable", "Antigravity returned no models.");
+      antigravityModelsCache.set(account.id, { data, loadedAt: Date.now() });
+      return data;
+    });
+  })().catch((error) => { throw antigravityHttpError(error); })
+    .finally(() => antigravityModelsRequests.delete(account.id));
+  antigravityModelsRequests.set(account.id, request);
+  return request;
+}
+
+function antigravityQuotaStatus(account) {
+  const state = antigravityQuota.get(account.id);
+  const observedAt = account.dashboard.rateLimits?.updatedAt || null;
+  const live = Boolean(state?.live && Date.now() - Date.parse(observedAt) <= 2 * ANTIGRAVITY_POLL_MS);
+  return { live, observedAt, detail: live ? null : state?.detail || null };
+}
+
+function refreshAntigravityAccount(account, force = false) {
+  if (antigravityRefreshes.has(account.id)) return antigravityRefreshes.get(account.id);
+  const refresh = (async () => {
+    const result = { accountId: account.id, accountLabel: account.label, rateLimits: "skipped", error: null };
+    const state = antigravityQuota.get(account.id);
+    if (deletingAccountIds.has(account.id) || antigravityRuns.has(account.id)
+      || (!force && state?.nextAt > Date.now())) return result;
+    if (!(await checkAntigravityAvailable())) {
+      antigravityQuota.set(account.id, { live: false, nextAt: Date.now() + ANTIGRAVITY_POLL_MS, detail: new AntigravityError("unavailable").message });
+      return result;
+    }
+    try {
+      const response = await antigravitySingleOperation(account.id, "usage", async (signal) => {
+        const identity = await requireAntigravityAuth(account, signal, { reuseRecent: !force });
+        const context = await antigravityContext(account);
+        const cli = await runAntigravityCli(["--log-file", "/dev/null", "usage", "--json"], {
+          binary: ANTIGRAVITY_BINARY,
+          cwd: context.cwd,
+          env: context.env,
+          timeoutMs: ANTIGRAVITY_USAGE_TIMEOUT_MS,
+          signal
+        });
+        const pool = antigravityPoolForModel(effectiveSettings(account).model);
+        return { parsed: parseAntigravityUsage(cli.stdout, { pool }), identity };
+      });
+      if (deletingAccountIds.has(account.id) || !store.accounts.includes(account)) return result;
+      const previousDashboard = account.dashboard;
+      account.metrics ||= emptyMetrics("antigravity");
+      if (typeof response.identity === "string" && /^[a-f0-9]{64}$/.test(response.identity)) {
+        if (account.metrics.identity && account.metrics.identity !== `antigravity:${response.identity}`) account.quotaRecovery = null;
+        bindMetricsIdentity(account.metrics, `antigravity:${response.identity}`, response.identity);
+      }
+      account.metrics.status = "unsupported";
+      antigravityQuota.set(account.id, { live: true, nextAt: Date.now() + ANTIGRAVITY_POLL_MS });
+      const recorded = recordRateLimits(account, {
+        rateLimits: response.parsed.rateLimits,
+        rateLimitsByLimitId: response.parsed.rateLimitsByLimitId
+      });
+      result.rateLimits = "updated";
+      result.updatedAt = recorded.updatedAt;
+      result.loggedIn = true;
+      markAuthValidated(account);
+      clearAuthenticationFailure(account);
+      observeQuotaRecovery(account, response.parsed.sessionInactive === true);
+      queueAccountQuotaAlerts(account, previousDashboard);
+      markStoreDirty();
+    } catch (error) {
+      if (deletingAccountIds.has(account.id) || !store.accounts.includes(account)) return result;
+      if (error.code === "busy" || error.code === "interrupted") return result;
+      antigravityVerifiedAt.delete(account.id);
+      antigravityQuota.set(account.id, { live: false, nextAt: Date.now() + ANTIGRAVITY_POLL_MS, detail: error.message });
+      result.rateLimits = "failed";
+      result.error = error.message;
+      if (["signed-out", "auth-expired"].includes(error.code)) {
+        if (error.code === "signed-out") {
+          authStatusCacheByAccount.set(account.id, {
+            checkedAt: Date.now(),
+            status: { ...unknownAuthStatus(), mode: "none", detail: "Signed out of Antigravity", code: 1 }
+          });
+        } else {
+          markAuthIssue(account, error);
+        }
+        if (account.enabled) recordAuthenticationFailure(account, error.message);
+      }
+    }
+    return result;
+  })().finally(() => antigravityRefreshes.delete(account.id));
+  antigravityRefreshes.set(account.id, refresh);
+  return refresh;
+}
+
 async function refreshAllAccountStates(trigger = "manual") {
   if (!stateRefreshPromise) {
     stateRefreshPromise = Promise.all(store.accounts.filter((account) => account.provider === "codex")
@@ -1598,13 +1999,15 @@ async function refreshAllAccountStates(trigger = "manual") {
       stateRefreshPromise = null;
     });
   }
-  const [codex, claudeResults] = await Promise.all([
+  const [codex, claudeResults, antigravityResults] = await Promise.all([
     stateRefreshPromise,
     trigger === "adaptive" ? [] : Promise.all(store.accounts.filter((account) => account.provider === "claude")
-      .map((account) => refreshClaudeAccount(account, trigger === "request")))
+      .map((account) => refreshClaudeAccount(account, trigger === "request"))),
+    trigger === "adaptive" ? [] : Promise.all(store.accounts.filter((account) => account.provider === "antigravity")
+      .map((account) => refreshAntigravityAccount(account, trigger === "request")))
   ]);
   lastStateRefreshFailed = codex.some((result) => result.rateLimits === "failed");
-  const accounts = [...codex, ...claudeResults];
+  const accounts = [...codex, ...claudeResults, ...antigravityResults];
   const summary = {
     attempted: accounts.length,
     updated: accounts.filter((account) => account.rateLimits === "updated").length,
@@ -1833,6 +2236,10 @@ function reconcileScheduledRuns() {
       run.status = "interrupted";
       run.error = new ClaudeError("interrupted").message;
       run.completedAt = nowIso();
+    } else if (run.provider === "antigravity" && ["starting", "started"].includes(run.status)) {
+      run.status = "interrupted";
+      run.error = new AntigravityError("interrupted").message;
+      run.completedAt = nowIso();
     }
   }
 }
@@ -1852,6 +2259,7 @@ function addScheduledRun(run) {
 async function startTurn({ accountId = store.selectedAccountId, reason, scheduleKey = null, scheduledTime = null, prompt = null }) {
   const account = requireAccount(accountId);
   if (account.provider === "claude") return startClaudeTurn(account, { reason, scheduleKey, scheduledTime, prompt });
+  if (account.provider === "antigravity") return startAntigravityTurn(account, { reason, scheduleKey, scheduledTime, prompt });
   const appServer = getAppServer(account.id);
   const run = {
     id: randomUUID(),
@@ -2009,6 +2417,133 @@ async function finishClaudeTurn(account, run, prompt, sessionId, resumed) {
   addScheduledRun(run);
 }
 
+function startAntigravityTurn(account, { reason, scheduleKey, scheduledTime, prompt }) {
+  const existingSession = ANTIGRAVITY_CONVERSATION_ID.test(account.threadState.sessionId || "")
+    ? account.threadState.sessionId
+    : null;
+  const run = {
+    id: randomUUID(),
+    provider: "antigravity",
+    ts: nowIso(),
+    accountId: account.id,
+    accountLabel: account.label,
+    scheduleKey,
+    scheduledTime,
+    reason,
+    status: "started",
+    threadId: existingSession,
+    turnId: randomUUID(),
+    error: null
+  };
+  if (antigravityRuns.has(account.id)) {
+    run.status = "skipped_active_turn";
+    run.turnId = null;
+    addScheduledRun(run);
+    return run;
+  }
+  const input = prompt || renderPrompt(effectiveSettings(account).promptTemplate, scheduledTime, reason);
+  addScheduledRun(run);
+  const task = finishAntigravityTurn(account, run, input, existingSession).finally(() => {
+    antigravityRuns.delete(account.id);
+    broadcast("status", { ts: nowIso() });
+  });
+  antigravityRuns.set(account.id, task);
+  return { ...run };
+}
+
+async function finishAntigravityTurn(account, run, prompt, existingSession) {
+  const startedAt = Date.now();
+  let conversationId = existingSession;
+  let reply;
+  try {
+    await saveStore();
+    if (deletingAccountIds.has(account.id) || !store.accounts.includes(account)) throw new AntigravityError("interrupted");
+    if (!(await checkAntigravityAvailable())) throw new AntigravityError("unavailable");
+    await interruptPassiveAntigravityOperation(account.id);
+    const result = await antigravitySingleOperation(account.id, "run", async (signal) => {
+      await requireAntigravityAuth(account, signal, { reuseRecent: false });
+      const context = await antigravityContext(account);
+      const configuredModel = effectiveSettings(account).model || "";
+      let selectedModel = configuredModel;
+      if (!selectedModel) {
+        const cachedModels = antigravityModelsCache.get(account.id);
+        let catalog = cachedModels && Date.now() - cachedModels.loadedAt < 300_000 ? cachedModels.data : null;
+        if (!catalog) {
+          const modelsCli = await runAntigravityCli(["--log-file", "/dev/null", "models"], {
+            binary: ANTIGRAVITY_BINARY,
+            cwd: context.cwd,
+            env: context.env,
+            timeoutMs: ANTIGRAVITY_MODELS_TIMEOUT_MS,
+            signal
+          });
+          catalog = parseAntigravityModels(modelsCli.stdout);
+          if (catalog.length) antigravityModelsCache.set(account.id, { data: catalog, loadedAt: Date.now() });
+        }
+        selectedModel = chooseAntigravityModel(catalog, "").model;
+      }
+      run.model = selectedModel;
+      const args = [
+        "--log-file", "/dev/null",
+        "--output-format", "json",
+        "--disable-slash-commands",
+        "--mode", "plan",
+        "--settings", ANTIGRAVITY_SAFE_SETTINGS,
+        "--model", selectedModel
+      ];
+      if (existingSession) args.push("--conversation", existingSession);
+      args.push(`--print=${prompt}`);
+      const cli = await runAntigravityCli(args, {
+        binary: ANTIGRAVITY_BINARY,
+        cwd: context.cwd,
+        env: context.env,
+        timeoutMs: ANTIGRAVITY_RUN_TIMEOUT_MS,
+        signal
+      });
+      return parseAntigravityRunResult(cli.stdout, cli.stderr, cli.code, Boolean(existingSession));
+    });
+    if (deletingAccountIds.has(account.id) || !store.accounts.includes(account)) throw new AntigravityError("interrupted");
+    conversationId = result.conversationId || existingSession || null;
+    run.threadId = conversationId;
+    reply = redactString(result.reply).slice(0, ANTIGRAVITY_REPLY_LIMIT);
+    Object.assign(account.threadState, { threadId: conversationId, sessionId: conversationId, updatedAt: nowIso() });
+    const attribution = { accountId: account.id, accountLabel: account.label, threadId: conversationId, turnId: run.turnId, reason: run.reason };
+    account.dashboard.lastUserMessage = { ...attribution, ts: run.ts, text: redactString(prompt).slice(0, 4000) };
+    account.dashboard.lastAgentMessage = { ...attribution, ts: nowIso(), text: reply };
+    markAuthValidated(account);
+    clearAuthenticationFailure(account);
+    run.status = "completed";
+  } catch (error) {
+    antigravityVerifiedAt.delete(account.id);
+    run.status = error.code === "interrupted" ? "interrupted" : error.code === "busy" ? "skipped_active_turn" : "failed";
+    run.error = error instanceof AntigravityError ? error.message : new AntigravityError("failed").message;
+    if (error.code === "session-missing") Object.assign(account.threadState, { sessionId: null, threadId: null });
+    if (store.accounts.includes(account) && !deletingAccountIds.has(account.id)) {
+      if (["signed-out", "auth-expired"].includes(error.code)) {
+        markAuthIssue(account, error);
+        antigravityQuota.set(account.id, { ...antigravityQuota.get(account.id), live: false, detail: error.message });
+        if (run.reason === "scheduled") recordAuthenticationFailure(account, error.message);
+      } else if (run.reason === "scheduled" && run.status === "failed") {
+        queueOperationalFailureAlert(account, "Scheduled Antigravity send failed; check Activity for details", "send-failure", { runId: run.id });
+      }
+    }
+  }
+  if (!store.accounts.includes(account)) return;
+  run.completedAt = nowIso();
+  const attribution = { accountId: account.id, accountLabel: account.label, threadId: conversationId, turnId: run.turnId, reason: run.reason };
+  const turn = { id: run.turnId, status: run.status, error: run.error, durationMs: Date.now() - startedAt };
+  if (run.status !== "skipped_active_turn") {
+    account.dashboard.lastCompletedTurn = { ts: run.completedAt, threadId: conversationId, turnId: run.turnId, ...turn };
+  }
+  if (reply !== undefined) {
+    addActivity("antigravity", "info", "item/completed", { ...attribution, item: { type: "agentMessage", text: reply } });
+  }
+  addActivity("antigravity", run.status === "failed" ? "error" : "info", "turn/completed", { ...attribution, turn });
+  addScheduledRun(run);
+  if (run.status === "completed") {
+    void refreshAntigravityAccount(account, true).then(() => broadcast("status", { accountId: account.id }));
+  }
+}
+
 function getLocalParts(date, timezone) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: timezone,
@@ -2043,7 +2578,10 @@ function nextRunSummary() {
 }
 
 function accountScheduled(account) {
-  return account.enabled && !deletingAccountIds.has(account.id) && (account.provider === "codex" || claude.configured);
+  return account.enabled && !deletingAccountIds.has(account.id)
+    && (account.provider === "codex"
+      || (account.provider === "claude" && claude.configured)
+      || (account.provider === "antigravity" && antigravityAvailableCache.available));
 }
 
 async function schedulerTick() {
@@ -2134,16 +2672,20 @@ function scheduleNextStateRefresh(soonerOnly = false) {
 }
 
 function startStateRefresh() {
-  if (!telegramRetryTimer) {
-    telegramRetryTimer = setInterval(() => {
+  if (!alertRetryTimer) {
+    alertRetryTimer = setInterval(() => {
       queueResetReminders();
       void flushTelegramOutbox();
+      void flushQuotaRecoveries();
     }, 60 * 1000);
     queueResetReminders();
     void flushTelegramOutbox();
   }
   if (claude.configured && !claudeRefreshTimer) {
     claudeRefreshTimer = setInterval(() => void refreshDueClaudeAccounts(), 30_000);
+  }
+  if (!antigravityRefreshTimer) {
+    antigravityRefreshTimer = setInterval(() => void refreshDueAntigravityAccounts(), 30_000);
   }
   if (stateRefreshTimer) {
     return;
@@ -2160,6 +2702,13 @@ async function refreshDueClaudeAccounts() {
   const results = await Promise.all(store.accounts
     .filter((account) => account.provider === "claude")
     .map((account) => refreshClaudeAccount(account)));
+  if (results.some(({ rateLimits }) => rateLimits !== "skipped")) broadcast("status", { ts: nowIso() });
+}
+
+async function refreshDueAntigravityAccounts() {
+  const accounts = store.accounts.filter((account) => account.provider === "antigravity");
+  if (!accounts.length) return;
+  const results = await Promise.all(accounts.map((account) => refreshAntigravityAccount(account)));
   if (results.some(({ rateLimits }) => rateLimits !== "skipped")) broadcast("status", { ts: nowIso() });
 }
 
@@ -2400,6 +2949,7 @@ async function logoutCodex(accountId = store.selectedAccountId) {
     clearAuthenticationFailure(account);
     loginSessions.delete(account.id);
     store.telegramAlertState.intentionalLogouts[account.id] = true;
+    account.quotaRecovery = null;
     void saveStore();
   } else {
     await getAuthStatus(account, true);
@@ -2431,6 +2981,7 @@ async function logoutClaude(account) {
   claudeQuota.set(account.id, { live: false, detail: status.detail, nextAt: Date.now() + CLAUDE_POLL_MS });
   clearAuthenticationFailure(account);
   store.telegramAlertState.intentionalLogouts[account.id] = true;
+  account.quotaRecovery = null;
   await saveStore();
   addAuthEvent("Signed out of Claude Code", { accountId: account.id, accountLabel: account.label });
   return { code: 0 };
@@ -2456,6 +3007,123 @@ async function claudeBrowserLogin(action, account, data = {}) {
       clearAuthenticationFailure(account);
       delete store.telegramAlertState.intentionalLogouts[account.id];
       void refreshClaudeAccount(account, true).then(() => broadcast("status", { accountId: account.id }));
+    }
+  }
+  return session;
+}
+
+async function logoutAntigravity(account) {
+  if (antigravityRuns.has(account.id)) throw antigravityHttpError(new AntigravityError("busy"));
+  if (!(await checkAntigravityAvailable())) throw antigravityHttpError(new AntigravityError("unavailable"));
+  await interruptPassiveAntigravityOperation(account.id);
+  await antigravitySingleOperation(account.id, "logout", async (signal) => {
+    const context = await antigravityContext(account);
+    const result = await runAntigravityCli(["--log-file", "/dev/null", "logout"], {
+      binary: ANTIGRAVITY_BINARY,
+      cwd: context.cwd,
+      env: context.env,
+      timeoutMs: ANTIGRAVITY_AUTH_TIMEOUT_MS,
+      signal,
+      abortOnAuthPrompt: false
+    });
+    if (result.code !== 0) throw new AntigravityError("failed");
+  }).catch((error) => { throw antigravityHttpError(error); });
+  antigravityLogins.delete(account.id);
+  antigravityModelsCache.delete(account.id);
+  antigravityVerifiedAt.delete(account.id);
+  antigravityIdentities.delete(account.id);
+  loginSessions.delete(account.id);
+  const status = { ...unknownAuthStatus(), mode: "none", detail: "Signed out of Antigravity", code: 0 };
+  authStatusCacheByAccount.set(account.id, { checkedAt: Date.now(), status });
+  authStatusProbeAtByAccount.delete(account.id);
+  antigravityQuota.set(account.id, { live: false, detail: status.detail, nextAt: Date.now() + ANTIGRAVITY_POLL_MS });
+  clearAuthenticationFailure(account);
+  store.telegramAlertState.intentionalLogouts[account.id] = true;
+  account.quotaRecovery = null;
+  await saveStore();
+  addAuthEvent("Signed out of Antigravity", { accountId: account.id, accountLabel: account.label });
+  return { code: 0 };
+}
+
+async function antigravityBrowserLogin(action, account, data = {}) {
+  if (account.provider !== "antigravity") {
+    const error = new Error("This sign-in flow is for Antigravity accounts.");
+    error.statusCode = 422;
+    throw error;
+  }
+  if (!(await checkAntigravityAvailable())) throw antigravityHttpError(new AntigravityError("unavailable"));
+  let session;
+  if (action === "login-current") {
+    session = antigravityLogins.get(account.id)?.view() || { accountId: account.id, provider: "antigravity", status: "none" };
+  } else if (action === "login-code" || action === "login-cancel") {
+    const login = antigravityLogins.get(account.id);
+    if (!login || login.view().id !== data.sessionId) throw antigravityHttpError(new AntigravityError("login-session"));
+    try {
+      if (action === "login-code") {
+        login.submit(data.code);
+      } else {
+        login.cancel();
+        await antigravityActive.get(account.id)?.done.catch(() => {});
+      }
+    } catch (error) {
+      throw antigravityHttpError(error);
+    }
+    session = login.view();
+  } else if (action === "login-start") {
+    const existing = antigravityLogins.get(account.id);
+    if (existing?.view().status === "running") {
+      session = existing.view();
+    } else {
+      await interruptPassiveAntigravityOperation(account.id);
+      if (antigravityActive.has(account.id)) throw antigravityHttpError(new AntigravityError("busy"));
+      antigravityVerifiedAt.delete(account.id);
+      antigravityModelsCache.delete(account.id);
+      let login;
+      let ready;
+      const started = new Promise((resolve) => { ready = resolve; });
+      const task = antigravitySingleOperation(account.id, "login", async (signal) => {
+        try {
+          const context = await antigravityContext(account);
+          login = beginAntigravityLogin({
+            accountId: account.id,
+            signal,
+            spawnLogin: () => spawn(ANTIGRAVITY_BINARY, ["--log-file", "/dev/null", "login", "--no-browser"], {
+              cwd: context.cwd,
+              env: context.env,
+              stdio: ["pipe", "pipe", "pipe"],
+              detached: true
+            }),
+            verify: (verifySignal) => requireAntigravityAuth(account, verifySignal, { reuseRecent: false })
+          });
+          antigravityLogins.set(account.id, login);
+          ready();
+          await login.done;
+        } catch (error) {
+          ready(error);
+        }
+      });
+      void task.catch(() => {});
+      const error = await started;
+      if (error) throw antigravityHttpError(error);
+      session = login.view();
+    }
+  } else {
+    throw antigravityHttpError(new AntigravityError("failed"));
+  }
+  const previous = loginSessions.get(account.id);
+  // Keep only progress metadata here; never persist the URL, CLI output, or code.
+  loginSessions.set(account.id, { id: session.id, accountId: account.id, status: session.status });
+  if (session.id && (previous?.id !== session.id || previous.status !== session.status)) {
+    addAuthEvent(`Antigravity browser sign-in ${session.status === "running" ? "started" : session.status}`, {
+      accountId: account.id, accountLabel: account.label
+    });
+    if (session.status === "completed") {
+      markAuthValidated(account);
+      authStatusProbeAtByAccount.set(account.id, Date.now());
+      antigravityModelsCache.delete(account.id);
+      clearAuthenticationFailure(account);
+      delete store.telegramAlertState.intentionalLogouts[account.id];
+      void refreshAntigravityAccount(account, true).then(() => broadcast("status", { accountId: account.id }));
     }
   }
   return session;
@@ -2494,15 +3162,41 @@ async function handleApi(req, res, url) {
     }));
   }
 
+  if (url.pathname.startsWith("/api/auth/antigravity/")) {
+    if (req.method === "GET" && url.pathname === "/api/auth/antigravity/current") {
+      return sendJson(res, 200, await antigravityBrowserLogin("login-current", requireAccount(accountIdFromUrl(url))));
+    }
+    const actions = {
+      "/api/auth/antigravity/start": "login-start",
+      "/api/auth/antigravity/code": "login-code",
+      "/api/auth/antigravity/cancel": "login-cancel"
+    };
+    if (req.method !== "POST" || !Object.hasOwn(actions, url.pathname)) return sendError(res, 404, "Not found");
+    let sameOrigin = true;
+    try { if (req.headers.origin) sameOrigin = new URL(req.headers.origin).host === req.headers.host; } catch { sameOrigin = false; }
+    if (!sameOrigin || req.headers["sec-fetch-site"] === "cross-site"
+      || !/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] || "")) return sendError(res, 403, "Forbidden");
+    let body;
+    try { body = await readJson(req); } catch { return sendError(res, 400, "Invalid sign-in request."); }
+    const account = requireAccount(body.accountId || store.selectedAccountId);
+    return sendJson(res, 200, await antigravityBrowserLogin(actions[url.pathname], account, {
+      sessionId: body.sessionId, code: body.code
+    }));
+  }
+
   if (req.method === "GET" && url.pathname === "/api/usage-metrics") {
     const provider = url.searchParams.get("provider") || "";
     const range = url.searchParams.get("range") || "30d";
     const accountId = url.searchParams.get("accountId") || "";
-    if (provider && !["codex", "claude"].includes(provider)) return sendError(res, 400, "Unknown provider");
+    if (provider && !["codex", "claude", "antigravity"].includes(provider)) return sendError(res, 400, "Unknown provider");
     if (!["today", "7d", "30d", "90d", "lifetime"].includes(range)) return sendError(res, 400, "Unknown metrics range");
     if (accountId) requireAccount(accountId);
     return sendJson(res, 200, buildUsageMetrics(store.accounts, {
-      provider, accountId, range, claudeLive: account => claudeQuotaStatus(account).live
+      provider,
+      accountId,
+      range,
+      claudeLive: account => claudeQuotaStatus(account).live,
+      antigravityLive: account => antigravityQuotaStatus(account).live
     }));
   }
 
@@ -2524,6 +3218,7 @@ async function handleApi(req, res, url) {
       : firstInRange === -1 ? history.at(-1) || null : null;
     const schedule = stateRefreshSchedule();
     const claudeState = claudeQuota.get(account.id);
+    const antigravityState = antigravityQuota.get(account.id);
     return sendJson(res, 200, {
       accountId: account.id,
       range,
@@ -2534,6 +3229,10 @@ async function handleApi(req, res, url) {
         intervalMs: CLAUDE_POLL_MS,
         lastActivityAt: latestUsageActivityAt(history),
         nextAt: claudeState?.nextAt && new Date(Math.max(claudeState.nextAt, claudeState.retryAt || 0)).toISOString()
+      } : account.provider === "antigravity" ? {
+        intervalMs: ANTIGRAVITY_POLL_MS,
+        lastActivityAt: latestUsageActivityAt(history),
+        nextAt: antigravityState?.nextAt ? new Date(antigravityState.nextAt).toISOString() : null
       } : {
         intervalMs: schedule.intervalMs,
         lastActivityAt: schedule.lastActivityAt,
@@ -2562,12 +3261,13 @@ async function handleApi(req, res, url) {
 
   if (req.method === "GET" && url.pathname === "/api/status") {
     refreshAuthStatusesInBackground();
-    const claudeAvailable = await claude.available();
+    const [claudeAvailable, antigravityAvailable] = await Promise.all([claude.available(), checkAntigravityAvailable()]);
     const selected = requireAccount();
     const auth = authStatusCacheByAccount.get(selected.id)?.status || unknownAuthStatus();
     return sendJson(res, 200, {
       ts: nowIso(),
       claudeAvailable,
+      antigravityAvailable,
       selectedAccountId: selected.id,
       selectedAccount: publicAccount(selected),
       accounts: store.accounts.map(publicAccount),
@@ -2594,11 +3294,14 @@ async function handleApi(req, res, url) {
   if (req.method === "POST" && url.pathname === "/api/accounts") {
     const body = await readJson(req);
     const provider = body.provider === undefined ? "codex" : body.provider;
-    if (provider !== "codex" && provider !== "claude") return sendError(res, 400, "provider must be codex or claude");
+    if (!["codex", "claude", "antigravity"].includes(provider)) return sendError(res, 400, "provider must be codex, claude, or antigravity");
     const account = createAccount(typeof body.label === "string" && body.label.trim() ? body.label.trim() : `Account ${store.accounts.length + 1}`, provider);
     if (provider === "codex" && typeof body.enabled === "boolean") account.enabled = body.enabled;
     if (provider === "claude") {
       await claude.call("prepare", account.id).catch((error) => { throw claudeHttpError(error); });
+    }
+    if (provider === "antigravity" && !(await checkAntigravityAvailable())) {
+      return sendError(res, 503, new AntigravityError("unavailable").message);
     }
     store.accounts.push(account);
     store.selectedAccountId = account.id;
@@ -2626,6 +3329,9 @@ async function handleApi(req, res, url) {
         if (account.provider === "claude" && (key === "model" || key === "workspaceDir")) {
           return sendError(res, 422, `settings.${key} is available for Codex accounts`);
         }
+        if (account.provider === "antigravity" && key === "workspaceDir") {
+          return sendError(res, 422, "settings.workspaceDir is available for Codex accounts");
+        }
         const value = body.settings[key];
         if (key === "scheduleTimes") {
           if (value !== null && (!Array.isArray(value) || value.length === 0 || !value.every(validateTime))) {
@@ -2639,6 +3345,9 @@ async function handleApi(req, res, url) {
     if (account.provider === "claude" && body.enabled && !await claude.available()) {
       return sendError(res, 503, new ClaudeError(claude.configured ? "unavailable" : "disabled").message);
     }
+    if (account.provider === "antigravity" && body.enabled && !await checkAntigravityAvailable()) {
+      return sendError(res, 503, new AntigravityError("unavailable").message);
+    }
     const nextBilling = body.billing !== undefined ? updateBilling(account.billing, body.billing) : account.billing;
     if (typeof body.label === "string" && body.label.trim()) {
       account.label = body.label.trim();
@@ -2646,9 +3355,18 @@ async function handleApi(req, res, url) {
     account.billing = nextBilling;
     if (body.enabled !== undefined) {
       account.enabled = Boolean(body.enabled);
+      if (!account.enabled) account.quotaRecovery = null;
     }
     if (body.settings !== undefined) {
+      const previousPool = account.provider === "antigravity" ? antigravityPoolForModel(effectiveSettings(account).model) : null;
       account.settings = applyAccountSettings(account.settings, body.settings);
+      if (account.provider === "antigravity") {
+        const nextPool = antigravityPoolForModel(effectiveSettings(account).model);
+        if (nextPool !== previousPool && account.dashboard?.rateLimitsByLimitId?.[nextPool]) {
+          account.dashboard.rateLimits = account.dashboard.rateLimitsByLimitId[nextPool];
+          if (account.id === store.selectedAccountId) store.dashboard = account.dashboard;
+        }
+      }
     }
     if (body.selected === true) {
       store.selectedAccountId = account.id;
@@ -2689,6 +3407,16 @@ async function handleApi(req, res, url) {
         await claudeRuns.get(account.id);
         await claudeRefreshes.get(account.id);
         removedCredentials = true;
+      } else if (account.provider === "antigravity") {
+        const active = antigravityActive.get(account.id);
+        if (active) {
+          active.removing = true;
+          active.controller.abort();
+          await active.done.catch(() => {});
+        }
+        await antigravityRuns.get(account.id);
+        await antigravityRefreshes.get(account.id);
+        removedCredentials = await removeAntigravityHome(account.antigravityHome);
       } else {
         getAppServer(account.id, false)?.stop();
         await stopAccountProcesses(account.id);
@@ -2700,6 +3428,11 @@ async function handleApi(req, res, url) {
       authStatusCacheByAccount.delete(account.id);
       authStatusProbeAtByAccount.delete(account.id);
       claudeQuota.delete(account.id);
+      antigravityLogins.delete(account.id);
+      antigravityQuota.delete(account.id);
+      antigravityModelsCache.delete(account.id);
+      antigravityVerifiedAt.delete(account.id);
+      antigravityIdentities.delete(account.id);
       delete store.telegramAlertState.authIssues[account.id];
       delete store.telegramAlertState.authFailureCounts[account.id];
       delete store.telegramAlertState.intentionalLogouts[account.id];
@@ -2740,6 +3473,10 @@ async function handleApi(req, res, url) {
 
   if (req.method === "GET" && url.pathname === "/api/models") {
     const account = requireAccount(url.searchParams.get("accountId"));
+    if (account.provider === "antigravity") {
+      const data = await readAntigravityModels(account);
+      return sendJson(res, 200, { accountId: account.id, data, recommendedModel: chooseAntigravityModel(data).model });
+    }
     const data = await getAppServer(account.id).models();
     return sendJson(res, 200, { accountId: account.id, data, recommendedModel: chooseModel(data).model });
   }
@@ -2760,6 +3497,9 @@ async function handleApi(req, res, url) {
     const body = await readJson(req);
     const account = requireAccount(body.accountId || store.selectedAccountId);
     if (account.provider === "claude" && !claude.configured) return sendError(res, 503, new ClaudeError("disabled").message);
+    if (account.provider === "antigravity" && !(await checkAntigravityAvailable())) {
+      return sendError(res, 503, new AntigravityError("unavailable").message);
+    }
     const run = await startTurn({
       accountId: account.id,
       reason: "manual",
@@ -2818,6 +3558,7 @@ async function handleApi(req, res, url) {
     const body = await readJson(req);
     const account = requireAccount(body.accountId || store.selectedAccountId);
     if (account.provider === "claude") return sendError(res, 422, "Sign in through Claude Code in the container.");
+    if (account.provider === "antigravity") return sendError(res, 422, "Sign in through Antigravity Google sign-in from Accounts.");
     return sendJson(res, 200, startDeviceLogin(account.id));
   }
 
@@ -2828,7 +3569,9 @@ async function handleApi(req, res, url) {
   if (req.method === "POST" && url.pathname === "/api/auth/logout") {
     const body = await readJson(req);
     const account = requireAccount(body.accountId || store.selectedAccountId);
-    const result = account.provider === "claude" ? await logoutClaude(account) : await logoutCodex(account.id);
+    const result = account.provider === "claude" ? await logoutClaude(account)
+      : account.provider === "antigravity" ? await logoutAntigravity(account)
+        : await logoutCodex(account.id);
     return sendJson(res, result.code === 0 ? 200 : 500, result);
   }
 
@@ -2922,6 +3665,7 @@ async function bootstrap() {
     console.log(`WindowRelay listening on :${PORT}`);
   });
 
+  await checkAntigravityAvailable(true);
   startScheduler();
 
   await Promise.all(store.accounts.filter((account) => account.provider === "codex").map(async (account) => {
@@ -2964,12 +3708,18 @@ async function bootstrap() {
     for (const serverInstance of appServers.values()) {
       serverInstance.stop();
     }
+    for (const task of antigravityActive.values()) {
+      task.controller.abort();
+    }
     clearInterval(schedulerTimer);
     clearTimeout(stateRefreshTimer);
-    clearInterval(telegramRetryTimer);
+    clearInterval(alertRetryTimer);
     clearInterval(claudeRefreshTimer);
+    clearInterval(antigravityRefreshTimer);
     server.close();
+    await Promise.allSettled([...antigravityActive.values()].map((task) => task.done));
     await telegramFlushPromise?.catch(() => {});
+    await quotaRecoveryFlushPromise?.catch(() => {});
     await stateRefreshPromise?.catch(() => {});
     await saveStore();
     await saveChain;

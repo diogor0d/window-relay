@@ -30,6 +30,7 @@ const state = {
   showRawEvents: false,
   accounts: [],
   claudeAvailable: false,
+  antigravityAvailable: false,
   selectedAccountId: null,
   runs: [],
   refreshInFlight: false,
@@ -258,7 +259,7 @@ function statusSnapshot(status) {
     id: account.id,
     label: account.label,
     provider: account.provider || "codex",
-    ...(account.provider === "claude" ? { quotaStatus: { live: false, observedAt: account.quotaStatus?.observedAt || null } } : {}),
+    ...(["claude", "antigravity"].includes(account.provider) ? { quotaStatus: { live: false, observedAt: account.quotaStatus?.observedAt || null } } : {}),
     enabled: account.enabled,
     isSelected: account.id === status.selectedAccountId,
     auth: snapshotAuth(account.auth),
@@ -382,8 +383,13 @@ function accountWindow(account) {
     : [];
   const reserveWeekly = reserveWindows.find((entry) => entry.windowDurationMins === 10080) || null;
   const resetCredits = accountResetCredits(account);
+  const isAntigravity = account?.provider === "antigravity";
+  const isExternalQuota = account?.provider === "claude" || isAntigravity;
+  const sessionInactive = limits.sessionInactive === true;
+  const weeklyInactive = limits.weeklyInactive === true;
   if (!primary?.hasData && !secondary?.hasData && !reserveWeekly?.hasData
-    && !Number.isSafeInteger(resetCredits.resetCreditsAvailable)) {
+    && !Number.isSafeInteger(resetCredits.resetCreditsAvailable)
+    && !(isAntigravity && (sessionInactive || weeklyInactive))) {
     return null;
   }
   return {
@@ -391,7 +397,9 @@ function accountWindow(account) {
     secondary: secondary === primary ? null : secondary,
     rateLimitReachedType: limits.rateLimitReachedType || null,
     planType: limits.planType ? String(limits.planType) : null,
-    ...(account?.provider === "claude" ? { provider: "claude", stale: account.quotaStatus?.live !== true } : {}),
+    ...(isExternalQuota ? { provider: account.provider, stale: account.quotaStatus?.live !== true } : {}),
+    ...(sessionInactive ? { sessionInactive: true } : {}),
+    ...(weeklyInactive ? { weeklyInactive: true } : {}),
     updatedAt: [limits.updatedAt, reserveSnapshot?.updatedAt, resetCredits.resetCreditsUpdatedAt]
       .filter(Boolean)
       .sort()
@@ -409,7 +417,7 @@ function accountWindow(account) {
 }
 
 function effectiveWindow(win, now = Date.now()) {
-  if (win?.provider === "claude") return win.primary;
+  if (win?.provider === "claude" || win?.provider === "antigravity") return win.primary;
   const ordinary = win?.primary || win?.secondary;
   if (!ordinary) {
     return null;
@@ -1076,7 +1084,7 @@ function renderUsageHistory() {
     const latest = data?.samples?.at(-1) || data?.baseline;
     const sourceLabel = data?.savedSnapshot ? "Cached snapshot · "
       : state.usageHistoryErrors.has(historyKey) ? "Refresh failed · "
-        : account.provider === "claude" && !account.quotaStatus?.live ? "Stale · " : "";
+        : ["claude", "antigravity"].includes(account.provider) && !account.quotaStatus?.live ? "Stale · " : "";
     const value = (key) => {
       const free = usageFree(latest, key, account.provider);
       return Number.isFinite(free) ? `${free}%` : "—";
@@ -1241,25 +1249,28 @@ function readableSource(value) {
 function updateWindowSummary(dashboard = {}, account = {}) {
   const limits = dashboard.rateLimits;
   const isClaude = account.provider === "claude";
+  const isAntigravity = account.provider === "antigravity";
+  const isManaged = isClaude || isAntigravity;
   const win = accountWindow({ ...account, dashboard });
   const resetCredits = accountResetCredits({ dashboard });
-  const current = isClaude ? win?.primary : effectiveWindow(win);
-  const currentStale = isClaude && current && (win.stale || current.resetsAt * 1000 <= Date.now());
-  const remainingValue = current?.free;
+  const current = isManaged ? win?.primary : effectiveWindow(win);
+  const currentStale = isManaged && current && (win.stale || (current.resetsAt && current.resetsAt * 1000 <= Date.now()));
+  const idleFiveHour = isAntigravity && !current && win?.sessionInactive && !win?.stale;
+  const remainingValue = current?.free ?? (idleFiveHour ? 100 : null);
   const reset = Number.isFinite(current?.resetsAt) ? formatUnixSeconds(current.resetsAt) : "Unknown";
   const duration = Number.isFinite(current?.windowDurationMins) ? `${current.windowDurationMins} min` : "Unknown";
   const plan = limits?.planType ? `${limits.planType} / ${duration}` : duration;
   const lastTurn = dashboard.lastCompletedTurn;
 
-  $("#accountUsageTitle").textContent = isClaude ? "5-hour usage window" : "Current usage window";
-  $("#windowPlan").textContent = isClaude ? "Claude subscription" : plan;
-  $("#claudeWeeklyFact").hidden = !isClaude;
+  $("#accountUsageTitle").textContent = isManaged ? "5-hour usage window" : "Current usage window";
+  $("#windowPlan").textContent = isClaude ? "Claude subscription" : isAntigravity ? (limits?.planType || "Antigravity") : plan;
+  $("#claudeWeeklyFact").hidden = !isManaged;
   const weekly = win?.secondary;
   $("#claudeWeeklyUsage").textContent = weekly?.hasData
     ? `${weekly.free}% ${isFreshWeekly(win) ? "remaining" : "last reported"} · ${formatUnixSeconds(weekly.resetsAt)}`
-    : "Unknown";
-  $("#claudeQuotaStatus").hidden = !isClaude;
-  if (isClaude) {
+    : isAntigravity && win?.weeklyInactive && !win?.stale ? "100% remaining · starts on first send" : "Unknown";
+  $("#claudeQuotaStatus").hidden = !isManaged;
+  if (isManaged) {
     const { live, observedAt, detail } = account.quotaStatus || {};
     $("#claudeQuotaStatus").textContent = [
       observedAt ? `${live ? "Last observed" : "Stale · last observed"} ${formatDateTime(observedAt)}` : "No quota reading yet",
@@ -1285,10 +1296,12 @@ function updateWindowSummary(dashboard = {}, account = {}) {
   if (focusedCreditId) document.getElementById(focusedCreditId)?.focus({ preventScroll: true });
   $("#lastPing").textContent = compactText(dashboard.lastUserMessage?.text);
   $("#lastReply").textContent = compactText(dashboard.lastAgentMessage?.text);
-  $("#windowUsageLabel").textContent = Number.isFinite(remainingValue)
-    ? `${remainingValue}% ${currentStale ? "last reported" : "remaining"}` : "Usage unknown";
-  $("#windowResetHint").textContent = Number.isFinite(current?.resetsAt)
-    ? `${currentStale ? "Last reported reset" : isClaude ? "Window resets" : "Limiting window resets"} ${reset}` : "Reset unknown";
+  $("#windowUsageLabel").textContent = idleFiveHour ? "100% remaining (idle)"
+    : Number.isFinite(remainingValue)
+      ? `${remainingValue}% ${currentStale ? "last reported" : "remaining"}` : "Usage unknown";
+  $("#windowResetHint").textContent = idleFiveHour ? "5-hour window starts on next send"
+    : Number.isFinite(current?.resetsAt)
+      ? `${currentStale ? "Last reported reset" : isManaged ? "Window resets" : "Limiting window resets"} ${reset}` : "Reset unknown";
   $("#windowUsageBar").style.width = `${clampPercent(remainingValue)}%`;
 
   if (lastTurn?.status === "completed" && !lastTurn.error) {
@@ -1307,6 +1320,7 @@ function updateWindowSummary(dashboard = {}, account = {}) {
 function updateStatus(status) {
   state.accounts = status.accounts || [];
   state.claudeAvailable = status.claudeAvailable === true;
+  state.antigravityAvailable = status.antigravityAvailable === true;
   state.selectedAccountId = status.selectedAccountId || status.selectedAccount?.id || null;
   renderAccounts();
   const selectedAccount = status.selectedAccount || {};
@@ -1316,8 +1330,10 @@ function updateStatus(status) {
     : status.auth.logoutConfirmationPending
       ? "Logged-out status pending confirmation"
     : status.auth.detail || (status.auth.loggedIn ? "Logged in" : "Not logged in");
-  $("#appServerLabel").textContent = selectedAccount.provider === "claude" ? "Claude send" : "App server";
-  $("#appServerState").textContent = status.appServer.running ? "Running" : selectedAccount.provider === "claude" ? "Idle" : "Stopped";
+  $("#appServerLabel").textContent = selectedAccount.provider === "claude" ? "Claude send"
+    : selectedAccount.provider === "antigravity" ? "Antigravity send" : "App server";
+  $("#appServerState").textContent = status.appServer.running ? "Running"
+    : ["claude", "antigravity"].includes(selectedAccount.provider) ? "Idle" : "Stopped";
   $("#threadState").textContent = selectedAccount.thread?.threadId || status.thread.threadId || "None";
   state.schedulerEnabled = status.scheduler.enabled;
   $("#scheduleNext").textContent = status.scheduler.enabled
@@ -1342,7 +1358,8 @@ function selectedAccountId() {
 }
 
 function providerLabel(account) {
-  return account?.provider === "claude" ? "Claude Code" : "Codex";
+  return account?.provider === "claude" ? "Claude Code"
+    : account?.provider === "antigravity" ? "Antigravity" : "Codex";
 }
 
 function renderAccounts() {
@@ -1363,14 +1380,23 @@ function renderAccounts() {
     for (const id of ["accountMessage", "accountDetailsMessage", "accountOverridesMessage", "accountDangerMessage", "manualMessage", "runMessage", "loginMessage"]) feedback(id, "");
   }
   const isClaude = selected?.provider === "claude";
+  const isAntigravity = selected?.provider === "antigravity";
+  const isCodex = !isClaude && !isAntigravity;
   select.replaceChildren(...state.accounts.map((account) => new Option(`${account.label} · ${providerLabel(account)}`, account.id, false, account.id === selected?.id)));
-  document.querySelectorAll("[data-codex-only]").forEach((element) => { element.hidden = isClaude; });
-  $("#accountResetCredits").hidden = isClaude;
+  document.querySelectorAll("[data-codex-only]").forEach((element) => { element.hidden = !isCodex; });
+  document.querySelectorAll("[data-model-picker]").forEach((element) => { element.hidden = isClaude; });
+  $("#accountResetCredits").hidden = !isCodex;
   $("#accountOverridesHint").textContent = isClaude
     ? "Leave times empty to use the shared schedule. Claude uses its default model and replies with text."
-    : "Leave fields empty to use the shared settings in Schedule.";
+    : isAntigravity
+      ? "Leave times empty to use the shared schedule. Leave model automatic to prefer the cheapest Gemini model."
+      : "Leave fields empty to use the shared settings in Schedule.";
   $("#newAccountProviderInput").options[1].disabled = !state.claudeAvailable;
+  if ($("#newAccountProviderInput").options[2]) {
+    $("#newAccountProviderInput").options[2].disabled = !state.antigravityAvailable;
+  }
   $("#claudeProviderHint").hidden = state.claudeAvailable;
+  if ($("#antigravityProviderHint")) $("#antigravityProviderHint").hidden = state.antigravityAvailable;
   const draft = state.accountDrafts.get(selected?.id);
   $("#accountLabelInput").value = draft?.label ?? selected?.label ?? "";
   $("#accountEnabledInput").checked = selected?.enabled === true;
@@ -1382,7 +1408,10 @@ function renderAccounts() {
   } else if (!isClaude && selected?.auth?.loggedIn) void refreshModels(selected.id);
   $("#accountRunSettingsTitle").textContent = `Run settings · ${selected?.label || "Account"}`;
   const custom = selected?.settings || {};
-  $("#accountRunSettingsSummary").textContent = `${custom.scheduleTimes?.length ? `Custom times: ${custom.scheduleTimes.join(", ")}` : "Shared schedule"} · ${isClaude ? "Claude default model" : custom.model || "Shared model"}${custom.promptTemplate ? " · Custom prompt" : ""}`;
+  const modelSummary = isClaude ? "Claude default model"
+    : isAntigravity ? (custom.model || "Automatic (Gemini lowest cost)")
+      : (custom.model || "Shared model");
+  $("#accountRunSettingsSummary").textContent = `${custom.scheduleTimes?.length ? `Custom times: ${custom.scheduleTimes.join(", ")}` : "Shared schedule"} · ${modelSummary}${custom.promptTemplate ? " · Custom prompt" : ""}`;
   $("#sendTarget").textContent = selected
     ? `To ${selected.label} · leave the prompt empty to use this account’s scheduled prompt.`
     : "Add an account to send a message.";
@@ -1394,24 +1423,25 @@ function renderAccounts() {
 function updateAccountControls() {
   if (typeof document === "undefined") return;
   const account = state.accounts.find((item) => item.id === state.selectedAccountId);
-  const claudeUnavailable = account?.provider === "claude" && !state.claudeAvailable;
+  const providerUnavailable = (account?.provider === "claude" && !state.claudeAvailable)
+    || (account?.provider === "antigravity" && !state.antigravityAvailable);
+  const managedRunning = ["claude", "antigravity"].includes(account?.provider) && account.appServer?.running;
   const signingIn = state.loginSession?.accountId === account?.id && state.loginSession?.status === "running";
   for (const id of ["accountSelect", "addAccountOpenBtn", "saveAccountBtn", "saveAccountOverridesBtn", "editAccountRunSettingsBtn", "accountEnabledInput", "logoutBtn", "removeAccountBtn"]) {
     const element = $("#" + id);
     if (element) element.disabled = Boolean(state.accountBusy || state.sendBusy || element.dataset.pending || (!account && id !== "addAccountOpenBtn") || (signingIn && ["logoutBtn", "removeAccountBtn"].includes(id)));
   }
   $("#deviceLoginBtn").disabled = Boolean(state.accountBusy || signingIn || !account);
-  $("#deviceLoginBtn").disabled ||= claudeUnavailable;
-  $("#logoutBtn").disabled ||= claudeUnavailable || (account?.provider === "claude" && account.appServer?.running);
-  $("#accountEnabledInput").disabled ||= claudeUnavailable && !account?.enabled;
+  $("#deviceLoginBtn").disabled ||= providerUnavailable;
+  $("#logoutBtn").disabled ||= providerUnavailable || managedRunning;
+  $("#accountEnabledInput").disabled ||= providerUnavailable && !account?.enabled;
   $("#removeAccountBtn").disabled ||= state.accounts.length <= 1;
   $("#removeAccountBtn").title = state.accounts.length <= 1 ? "Keep at least one account in the dashboard." : "";
   $("#confirmRemoveAccountBtn").disabled = Boolean(state.accountBusy || state.sendBusy || !state.removalTarget || state.accounts.length <= 1);
   for (const id of ["closeRemoveAccountBtn", "cancelRemoveAccountBtn"]) $("#" + id).disabled = state.removalBusy;
   for (const id of ["accountDetailsForm", "accountOverridesForm"]) $("#" + id).inert = state.accountBusy;
   if (!state.sendBusy) {
-    $("#manualSendBtn").disabled = $("#runNowBtn").disabled = state.accountBusy || signingIn || !account || !account.auth?.loggedIn || claudeUnavailable
-      || (account.provider === "claude" && account.appServer?.running);
+    $("#manualSendBtn").disabled = $("#runNowBtn").disabled = state.accountBusy || signingIn || !account || !account.auth?.loggedIn || providerUnavailable || managedRunning;
   }
   if (account && !account.auth?.loggedIn) $("#sendTarget").textContent = `Sign in to ${account.label} in Accounts before sending.`;
 }
@@ -1536,9 +1566,14 @@ async function patchSelectedAccount(patch, accountId = selectedAccountId()) {
 function fillAccountOverrides(account) {
   const overrides = account?.settings || {};
   const effective = account?.effectiveSettings || {};
+  const isAntigravity = account?.provider === "antigravity";
   $("#accountScheduleInput").value = (overrides.scheduleTimes || []).join(", ");
   $("#accountWorkspaceInput").value = overrides.workspaceDir || "";
-  fillModelSelect($("#accountModelInput"), state.accountDrafts.get(account?.id)?.overrides?.accountModelInput ?? overrides.model ?? "", "Use shared model");
+  fillModelSelect(
+    $("#accountModelInput"),
+    state.accountDrafts.get(account?.id)?.overrides?.accountModelInput ?? overrides.model ?? "",
+    isAntigravity ? "Automatic · cheapest Gemini model" : "Use shared model"
+  );
   $("#accountPromptInput").value = overrides.promptTemplate || "";
   $("#accountScheduleInput").placeholder = (effective.scheduleTimes || []).join(", ") || "Inherited";
   $("#accountWorkspaceInput").placeholder = effective.workspaceDir || "Inherited";
@@ -1548,7 +1583,8 @@ function fillAccountOverrides(account) {
   else {
     $("#accountModelHint").textContent = "Sign in to see the models available to this account.";
   }
-  $("#accountPromptInput").placeholder = account?.provider === "claude" ? effective.promptTemplate || "Claude default prompt" : "Inherited global template";
+  $("#accountPromptInput").placeholder = account?.provider === "claude" ? effective.promptTemplate || "Claude default prompt"
+    : isAntigravity ? effective.promptTemplate || "Antigravity default prompt" : "Inherited global template";
 }
 
 function fillModelSelect(select, value, defaultLabel) {
@@ -1589,10 +1625,16 @@ async function refreshModels(accountId) {
 }
 
 function renderModelCatalog(catalog) {
-  fillModelSelect($("#modelInput"), $("#modelInput").value, "Automatic · prefer lowest cost");
-  fillModelSelect($("#accountModelInput"), $("#accountModelInput").value, "Use shared model");
-  $("#modelHint").textContent = `Automatic uses the lowest-cost preference available to each account (${catalog.recommendedModel} for the selected account).`;
-  $("#accountModelHint").textContent = "Use the shared model or choose one for this account.";
+  const selected = state.accounts.find((item) => item.id === selectedAccountId());
+  const isAntigravity = selected?.provider === "antigravity";
+  if (!isAntigravity) {
+    fillModelSelect($("#modelInput"), $("#modelInput").value, "Automatic · prefer lowest cost");
+    $("#modelHint").textContent = `Automatic uses the lowest-cost preference available to each account (${catalog.recommendedModel} for the selected account).`;
+  }
+  fillModelSelect($("#accountModelInput"), $("#accountModelInput").value, isAntigravity ? "Automatic · cheapest Gemini model" : "Use shared model");
+  $("#accountModelHint").textContent = isAntigravity
+    ? `Automatic uses ${catalog.recommendedModel || "the cheapest Gemini model"}. Pick a Claude/GPT model to target that quota pool instead.`
+    : "Use the shared model or choose one for this account.";
 }
 
 async function saveAccountOverrides(event) {
@@ -1604,8 +1646,10 @@ async function saveAccountOverrides(event) {
     scheduleTimes: scheduleTimes.length ? scheduleTimes : null,
     promptTemplate: $("#accountPromptInput").value.trim() || null
   };
-  if (account?.provider !== "claude") {
+  if (account?.provider === "codex") {
     settings.workspaceDir = $("#accountWorkspaceInput").value.trim() || null;
+    settings.model = $("#accountModelInput").value.trim() || null;
+  } else if (account?.provider === "antigravity") {
     settings.model = $("#accountModelInput").value.trim() || null;
   }
   await accountAction($("#saveAccountOverridesBtn"), "accountOverridesMessage", async () => {
@@ -1983,7 +2027,8 @@ function summarizeEvent(event) {
     if (item?.type === "agentMessage") {
       return {
         kind: "message",
-        title: event.source === "claude" ? "Claude replied" : "Codex replied",
+        title: event.source === "claude" ? "Claude replied"
+          : event.source === "antigravity" ? "Antigravity replied" : "Codex replied",
         body: compactText(item.text, ""),
         tags: ["assistant", `turn ${shortId(payload.turnId)}`].filter(Boolean),
         payload: {
@@ -2178,21 +2223,52 @@ function claudeLoginPresentation(session) {
   return { status: session?.status || "none", phase: session?.phase || "", url };
 }
 
+function antigravityLoginPresentation(session) {
+  let url = "";
+  if (session?.status === "running" && session.phase === "authorize") {
+    try {
+      const parsed = new URL(session.url);
+      if (parsed.origin === "https://accounts.google.com"
+        && parsed.pathname === "/o/oauth2/auth"
+        && !parsed.username && !parsed.password && !parsed.hash
+        && parsed.searchParams.get("redirect_uri") === "https://antigravity.google/oauth-callback"
+        && parsed.searchParams.get("response_type") === "code"
+        && parsed.searchParams.get("code_challenge_method") === "S256") url = parsed.href;
+    } catch {}
+  }
+  return { status: session?.status || "none", phase: session?.phase || "", url };
+}
+
 function renderClaudeLogin(account) {
+  const isAntigravity = account?.provider === "antigravity";
   const session = state.loginSession?.accountId === account?.id ? state.loginSession : null;
-  const view = claudeLoginPresentation(session);
+  const view = isAntigravity ? antigravityLoginPresentation(session) : claudeLoginPresentation(session);
   $("#claudeLoginProgress").hidden = view.status === "none";
   if (view.status === "none") {
     $("#claudeLoginLink").removeAttribute("href");
     return;
   }
+  const vendor = isAntigravity ? "Google" : "Anthropic";
+  const product = isAntigravity ? "Antigravity" : "Claude";
+  if ($("#claudeLoginStepLabel")) {
+    $("#claudeLoginStepLabel").textContent = isAntigravity ? "Sign in with your Google account" : "Sign in with your Claude subscription";
+  }
+  $("#claudeLoginLink").innerHTML = `Continue to ${vendor} <span aria-hidden="true">↗</span>`;
+  if ($("#claudeLoginCodeLabel")) {
+    $("#claudeLoginCodeLabel").textContent = isAntigravity
+      ? "Paste the authorization code or callback URL shown by Google"
+      : "Paste the code shown by Anthropic";
+  }
+  if ($("#claudeLoginPrivacyHint")) {
+    $("#claudeLoginPrivacyHint").textContent = `Your password stays on ${vendor}’s page. This one-time code is used only for this sign-in and is not saved.`;
+  }
   const copy = {
-    running: [view.url ? "Finish signing in" : "Connecting to Claude", view.url ? "Open Anthropic’s sign-in page, then paste the code it gives you below."
-      : view.phase === "setup" ? "Finishing Claude Code setup…" : view.phase === "verifying" ? "Verifying your sign-in…" : "Preparing your sign-in link…", "Waiting", "neutral"],
+    running: [view.url ? "Finish signing in" : `Connecting to ${product}`, view.url ? `Open ${vendor}’s sign-in page, then paste the code it gives you below.`
+      : view.phase === "setup" ? `Finishing ${product} setup…` : view.phase === "verifying" ? "Verifying your sign-in…" : "Preparing your sign-in link…", "Waiting", "neutral"],
     completed: ["Sign-in complete", "You can now send messages and enable scheduled sends.", "Connected", "ok"],
     cancelled: ["Sign-in cancelled", "Choose Sign in when you’re ready to try again.", "Cancelled", "neutral"],
     expired: ["Sign-in expired", "Choose Sign in to get a new link and code.", "Expired", "warn"],
-    failed: ["Sign-in did not complete", "Choose Sign in to try again with a new code from Anthropic.", "Try again", "bad"]
+    failed: ["Sign-in did not complete", `Choose Sign in to try again with a new code from ${vendor}.`, "Try again", "bad"]
   }[view.status] || ["Sign-in unavailable", "Refresh to check the connection.", "Unavailable", "warn"];
   $("#claudeLoginTitle").textContent = copy[0];
   $("#claudeLoginHint").textContent = copy[1];
@@ -2215,15 +2291,20 @@ function renderAccountAccess() {
   const auth = account?.auth || {};
   const uncertain = auth.probeUnavailable || auth.logoutConfirmationPending;
   const isClaude = account?.provider === "claude";
-  $("#claudeLoginProgress").hidden = !isClaude;
-  if (isClaude) {
+  const isAntigravity = account?.provider === "antigravity";
+  const isBrowserOAuth = isClaude || isAntigravity;
+  $("#claudeLoginProgress").hidden = !isBrowserOAuth;
+  if (isBrowserOAuth) {
+    const available = isClaude ? state.claudeAvailable : state.antigravityAvailable;
     $("#loginProgress").hidden = true;
     $(".account-access-head").hidden = false;
     $("#accountAccessTitle").textContent = auth.loggedIn ? `Connected to ${account.label}` : `Connect ${account.label}`;
-    $("#accountAccessHint").textContent = !state.claudeAvailable ? "The Claude worker is unavailable or has not been enabled."
+    $("#accountAccessHint").textContent = !available
+      ? (isClaude ? "The Claude worker is unavailable or has not been enabled." : "The Antigravity CLI (agy) is unavailable on this server.")
       : auth.authIssue || uncertain ? auth.detail
-        : auth.loggedIn ? "Ready for text messages. Scheduled sends follow the switch below." : "Sign in with your Claude subscription.";
-    $("#deviceLoginBtn").hidden = !state.claudeAvailable;
+        : auth.loggedIn ? "Ready for text messages. Scheduled sends follow the switch below."
+          : isClaude ? "Sign in with your Claude subscription." : "Sign in with your Google account for Antigravity.";
+    $("#deviceLoginBtn").hidden = !available;
     $("#deviceLoginBtn").textContent = auth.loggedIn || auth.authIssue ? "Sign in again" : "Sign in";
     renderClaudeLogin(account);
     return;
@@ -2280,11 +2361,12 @@ async function refreshLoginSession() {
   const accountId = selectedAccountId();
   if (!accountId) return;
   const provider = state.accounts.find(({ id }) => id === accountId)?.provider;
-  if (provider === "claude" && !state.claudeAvailable) {
+  if ((provider === "claude" && !state.claudeAvailable) || (provider === "antigravity" && !state.antigravityAvailable)) {
     renderLoginOutput({ accountId, provider, status: "none" });
     return;
   }
-  const session = await api(`/api/auth/${provider === "claude" ? "claude" : "device"}/current?accountId=${encodeURIComponent(accountId)}`);
+  const route = provider === "claude" ? "claude" : provider === "antigravity" ? "antigravity" : "device";
+  const session = await api(`/api/auth/${route}/current?accountId=${encodeURIComponent(accountId)}`);
   if (accountId === selectedAccountId()) renderLoginOutput(session);
 }
 
@@ -2532,7 +2614,7 @@ function renderFleet() {
   const accountReadings = accounts.map((account) => ({ account, win: accountWindow(account) }));
   const readings = accountReadings.filter(
     (entry) => entry.account.auth?.loggedIn && isFreshWindow(entry.win, now)
-      && (entry.account.provider !== "claude" || entry.win.primary?.hasData)
+      && (!["claude", "antigravity"].includes(entry.account.provider) || entry.win.primary?.hasData)
   );
   const staleReadings = accountReadings.filter(
     (entry) => entry.account.auth?.loggedIn
@@ -2652,6 +2734,8 @@ function renderFleet() {
         const resetCredits = accountResetCredits(account);
         const loggedIn = Boolean(account.auth?.loggedIn);
         const isClaude = account.provider === "claude";
+        const isAntigravity = account.provider === "antigravity";
+        const isManaged = isClaude || isAntigravity;
         let rowClasses = "strip-row";
         let trackCell;
         let metaCell = "";
@@ -2661,20 +2745,21 @@ function renderFleet() {
             <span class="account-row-state">${providerLabel(account)} · ${account.enabled ? "Scheduled sends on" : "Scheduled sends off"}</span>
             ${win?.planType && win.planType !== "unknown" ? `<span class="mini-badge neutral strip-plan">${escapeHtml(win.planType)}</span>` : ""}
           </span>`;
-        if (account.auth?.authIssue && !(isClaude && win)) {
+        if (account.auth?.authIssue && !(isManaged && win)) {
           rowClasses += " muted";
           trackCell = `<span class="strip-note" title="${escapeHtml(account.auth.detail || "Authentication failed")}">Authentication issue · <a class="strip-action" href="#account" data-open-account="${escapeHtml(account.id)}">Sign in again</a></span>`;
-        } else if (!loggedIn && !(isClaude && win)) {
+        } else if (!loggedIn && !(isManaged && win)) {
           rowClasses += " muted";
           trackCell = `<span class="strip-note">Logged out · <a class="strip-action" href="#account" data-open-account="${escapeHtml(account.id)}">Sign in</a></span>`;
         } else if (!win) {
           rowClasses += " muted";
           trackCell = `<span class="strip-note">${escapeHtml(account.quotaStatus?.detail || "no reading yet — waiting for a live quota refresh")}</span>`;
         } else {
-          const current = isClaude ? win.primary : effectiveWindow(win, now);
+          const current = isManaged ? win.primary : effectiveWindow(win, now);
+          const idleFiveHour = isAntigravity && !current && win.sessionInactive && !win.stale;
           const reserve = win.reserve?.weekly;
           const reserveMode = reserveState(win, now);
-          const fresh = current ? isFreshWindow(win, now) : false;
+          const fresh = current ? isFreshWindow(win, now) : idleFiveHour;
           const weeklyFresh = isFreshWeekly(win, now);
           if (fresh && current?.used >= NEAR_LIMIT_USED) {
             rowClasses += " near";
@@ -2687,7 +2772,7 @@ function renderFleet() {
           }
           trackCell = `
             <div class="strip-cell">
-              ${isClaude && win.updatedAt ? `<span class="strip-note">${win.stale ? "Stale · " : ""}Observed ${escapeHtml(formatDateTime(win.updatedAt))}</span>` : ""}
+              ${isManaged && win.updatedAt ? `<span class="strip-note">${win.stale ? "Stale · " : ""}Observed ${escapeHtml(formatDateTime(win.updatedAt))}</span>` : ""}
               ${current ? `
               <div class="strip-track" data-quota-level="${quotaLevel(fresh ? current.free : null)}" role="img" aria-label="${escapeHtml(
                 fresh
@@ -2695,7 +2780,10 @@ function renderFleet() {
                   : `${account.label}: stale reading, last reported ${current.free}% remaining`
               )}">
                 <div class="strip-fill" style="width:${current.free}%"></div>
-              </div>` : `<span class="strip-note">${isClaude ? "5-hour quota unknown" : "ordinary quota not reported"}</span>`}
+              </div>` : idleFiveHour ? `
+              <div class="strip-track" data-quota-level="high" role="img" aria-label="${escapeHtml(`${account.label}: 100% of 5-hour quota remaining, window starts on next send`)}">
+                <div class="strip-fill" style="width:100%"></div>
+              </div>` : `<span class="strip-note">${isManaged ? "5-hour quota unknown" : "ordinary quota not reported"}</span>`}
               ${win.secondary?.hasData ? `
               <div class="strip-week ${weeklyFresh ? "" : "stale"}">
                 <span class="week-tag">wk</span>
@@ -2733,13 +2821,17 @@ function renderFleet() {
                 current.resetsAt
                   ? win.stale ? escapeHtml(`Last reset time reported: ${formatUnixSeconds(current.resetsAt)}`)
                     : `<span data-resets="${current.resetsAt}" title="${
-                      fresh ? "Window resets at this time" : "Reading expired; waiting for Codex to report the next window"
+                      fresh ? "Window resets at this time" : "Reading expired; waiting for next window"
                     }"></span>`
                   : "reset unknown"
               }</span>
+            </div>` : idleFiveHour ? `
+            <div class="strip-meta">
+              <span class="free-num">100<small>% remaining</small></span>
+              <span class="reset-line">starts on send</span>
             </div>` : "";
         }
-        return `<div class="${rowClasses}" data-account-row="${escapeHtml(account.id)}">${labelCell}${trackCell}${metaCell}${isClaude ? "" : resetCreditStack(resetCredits, account.id, now)}</div>`;
+        return `<div class="${rowClasses}" data-account-row="${escapeHtml(account.id)}">${labelCell}${trackCell}${metaCell}${isManaged ? "" : resetCreditStack(resetCredits, account.id, now)}</div>`;
       }).join("");
 
   filterAccountRows();
@@ -3464,9 +3556,10 @@ function bindActions() {
     markSettingsDirty();
   });
   $("#deviceLoginBtn").addEventListener("click", () => void accountAction($("#deviceLoginBtn"), "accountMessage", async () => {
-    const isClaude = state.accounts.find(({ id }) => id === selectedAccountId())?.provider === "claude";
+    const provider = state.accounts.find(({ id }) => id === selectedAccountId())?.provider;
+    const route = provider === "claude" ? "claude" : provider === "antigravity" ? "antigravity" : "device";
     feedback("accountMessage", "Preparing sign-in…");
-    renderLoginOutput(await api(`/api/auth/${isClaude ? "claude" : "device"}/start`, { method: "POST", body: JSON.stringify({ accountId: selectedAccountId() }) }));
+    renderLoginOutput(await api(`/api/auth/${route}/start`, { method: "POST", body: JSON.stringify({ accountId: selectedAccountId() }) }));
     feedback("accountMessage", "");
   }));
   $("#claudeLoginForm").addEventListener("submit", (event) => {
@@ -3474,13 +3567,18 @@ function bindActions() {
     const code = $("#claudeLoginCode").value.trim();
     $("#claudeLoginCode").value = "";
     const accountId = selectedAccountId();
+    const provider = state.accounts.find(({ id }) => id === accountId)?.provider;
+    const route = provider === "antigravity" ? "antigravity" : "claude";
     const sessionId = state.loginSession?.id;
     void buttonAction($("#completeClaudeLoginBtn"), "claudeLoginMessage", async () => {
-      renderLoginOutput(await api("/api/auth/claude/code", { method: "POST", body: JSON.stringify({ accountId, sessionId, code }) }));
+      renderLoginOutput(await api(`/api/auth/${route}/code`, { method: "POST", body: JSON.stringify({ accountId, sessionId, code }) }));
     });
   });
   $("#cancelClaudeLoginBtn").addEventListener("click", () => void buttonAction($("#cancelClaudeLoginBtn"), "claudeLoginMessage", async () => {
-    renderLoginOutput(await api("/api/auth/claude/cancel", { method: "POST", body: JSON.stringify({ accountId: selectedAccountId(), sessionId: state.loginSession?.id }) }));
+    const accountId = selectedAccountId();
+    const provider = state.accounts.find(({ id }) => id === accountId)?.provider;
+    const route = provider === "antigravity" ? "antigravity" : "claude";
+    renderLoginOutput(await api(`/api/auth/${route}/cancel`, { method: "POST", body: JSON.stringify({ accountId, sessionId: state.loginSession?.id }) }));
     await refreshStatus();
   }));
   $("#copyLoginCodeBtn").addEventListener("click", () => void buttonAction($("#copyLoginCodeBtn"), "loginMessage", async () => {
@@ -3821,6 +3919,7 @@ export {
   positionUsageLabels,
   loginPresentation,
   claudeLoginPresentation,
+  antigravityLoginPresentation,
   activityTone,
   shouldShowEvent,
   summarizeEvent,

@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>WindowRelay</title>
-    <meta name="description" content="Manage Codex and Claude Code quota windows, scheduled messages, and alerts.">
+    <meta name="description" content="Manage Codex, Claude Code, and Antigravity quota windows, scheduled messages, and alerts.">
     <meta name="theme-color" content="#f6f8fa">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
@@ -149,7 +149,7 @@
             <button id="costsTab" type="button" role="tab" aria-controls="costAnalytics" aria-selected="false" tabindex="-1" data-metrics-tab="costs">Costs</button>
           </div>
           <div class="metrics-filters">
-            <label>Provider<select id="metricsProvider"><option value="">All providers</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select></label>
+            <label>Provider<select id="metricsProvider"><option value="">All providers</option><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="antigravity">Antigravity</option></select></label>
             <label>Account<select id="metricsAccount"><option value="">All accounts</option></select></label>
             <label id="metricsRangeLabel" hidden>Token range<select id="metricsRange"><option value="today">Today</option><option value="7d">7 days</option><option value="30d" selected>30 days</option><option value="90d">90 days</option><option value="lifetime">Lifetime</option></select></label>
             <p id="metricsFeedback" class="hint" role="status">Loading account metrics…</p>
@@ -195,7 +195,7 @@
           </div>
           <div id="tokenAnalytics" role="tabpanel" aria-labelledby="tokensTab" hidden>
             <div id="tokenMetricsSummary" class="metrics-summary"></div>
-            <p class="hint">Account reports include activity outside WindowRelay. Missing days are unknown, not zero. Claude Pro/Max does not provide an account-wide token report.</p>
+            <p class="hint">Account reports include activity outside WindowRelay. Missing days are unknown, not zero. Claude Pro/Max and Antigravity do not provide an account-wide token report.</p>
             <div class="fleet-history-charts metrics-charts">
               <div class="fleet-history-chart-group"><h3>Daily reported tokens</h3><div id="tokenDailyChart"></div></div>
               <div class="fleet-history-chart-group"><h3>Cumulative reported tokens</h3><div id="tokenCumulativeChart"></div></div>
@@ -296,16 +296,16 @@
             <p id="claudeLoginHint" role="status"></p>
             <div id="claudeLoginSteps" hidden>
               <ol class="login-steps">
-                <li><span>Sign in with your Claude subscription</span><a id="claudeLoginLink" class="button-link primary" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Continue to Anthropic <span aria-hidden="true">↗</span></a></li>
+                <li><span id="claudeLoginStepLabel">Sign in with your Claude subscription</span><a id="claudeLoginLink" class="button-link primary" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Continue to Anthropic <span aria-hidden="true">↗</span></a></li>
                 <li>
                   <form id="claudeLoginForm">
-                    <label for="claudeLoginCode">Paste the code shown by Anthropic</label>
-                    <input id="claudeLoginCode" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="2048" required>
+                    <label id="claudeLoginCodeLabel" for="claudeLoginCode">Paste the code shown by Anthropic</label>
+                    <input id="claudeLoginCode" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="4096" required>
                     <div class="button-row"><button id="completeClaudeLoginBtn" class="primary" type="submit">Complete sign-in</button></div>
                   </form>
                 </li>
               </ol>
-              <p class="hint">Your password stays on Anthropic’s page. This one-time code is used only for this sign-in and is not saved.</p>
+              <p id="claudeLoginPrivacyHint" class="hint">Your password stays on Anthropic’s page. This one-time code is used only for this sign-in and is not saved.</p>
             </div>
             <button id="cancelClaudeLoginBtn" type="button">Cancel sign-in</button>
             <p id="claudeLoginMessage" class="form-message" role="status"></p>
@@ -466,10 +466,10 @@
                   Workspace directory
                   <input id="accountWorkspaceInput" autocomplete="off" placeholder="Inherited">
                 </label>
-                <label data-codex-only>
+                <label data-model-picker>
                   Model
                   <select id="accountModelInput"><option value="">Use global model</option></select>
-                  <small id="accountModelHint">Models load from the selected account's Codex catalog.</small>
+                  <small id="accountModelHint">Models load from the selected account's catalog.</small>
                 </label>
                 <label>
                   Scheduled prompt template
@@ -502,7 +502,7 @@
           <input id="scheduleInput" type="hidden" name="scheduleTimes">
           </div>
           <div id="run-tab-panel" role="tabpanel" aria-labelledby="run-tab" hidden>
-          <p class="hint">These run defaults apply to Codex accounts. Configure Claude prompts in the account’s run settings.</p>
+          <p class="hint">These run defaults apply to Codex accounts. Configure Claude and Antigravity prompts in each account’s run settings.</p>
           <div class="grid-2">
             <label>
               Model
@@ -642,8 +642,9 @@
         <div class="dialog-header"><h2 id="addAccountTitle">Add an account</h2><button id="closeAddAccountBtn" type="button" aria-label="Close add account">✕</button></div>
         <p id="addAccountHint" class="hint">Give the account a name, then sign in to connect it.</p>
         <label>Account name<input id="newAccountLabelInput" name="label" autocomplete="off" placeholder="e.g. Work" required maxlength="80" autofocus></label>
-        <label>Provider<select id="newAccountProviderInput" name="provider"><option value="codex">Codex</option><option value="claude" disabled>Claude Code</option></select></label>
+        <label>Provider<select id="newAccountProviderInput" name="provider"><option value="codex">Codex</option><option value="claude" disabled>Claude Code</option><option value="antigravity" disabled>Antigravity</option></select></label>
         <p id="claudeProviderHint" class="hint">Claude Code is available after the Docker quota pilot passes.</p>
+        <p id="antigravityProviderHint" class="hint" hidden>Antigravity requires the agy CLI on the server.</p>
         <p class="hint">Scheduled sends start only after you enable them for this account.</p>
         <p id="addAccountMessage" class="form-message" role="status"></p>
         <div class="dialog-actions"><button id="cancelAddAccountBtn" type="button">Cancel</button><button id="addAccountBtn" type="submit" class="primary">Add account</button></div>

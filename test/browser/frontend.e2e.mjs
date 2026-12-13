@@ -1077,6 +1077,7 @@ async function exercise(browserType, fixture, viewport, label) {
     await assertNoPageErrors(page, pageErrors);
 
     await exerciseClaudeAccount(browser, fixture, contextOptions);
+    await exerciseAntigravityAccount(browser, fixture, contextOptions);
   } finally {
     await browser.close();
   }
@@ -1170,6 +1171,107 @@ async function exerciseClaudeAccount(browser, fixture, contextOptions) {
     assert.equal(await page.locator("#claudeLoginCode").inputValue(), "");
     assert.equal(await page.evaluate(() => JSON.stringify({ ...localStorage }).includes("synthetic-browser-code")), false);
     assert.equal(await page.locator("#claudeLoginLink").getAttribute("href"), null);
+    await assertNoPageErrors(page, pageErrors);
+  } finally {
+    await page.close();
+  }
+}
+
+async function exerciseAntigravityAccount(browser, fixture, contextOptions) {
+  const page = await browser.newPage({ ...contextOptions, serviceWorkers: "block" });
+  const pageErrors = [];
+  page.on("pageerror", error => pageErrors.push(error.message));
+  page.setDefaultTimeout(12_000);
+  try {
+    const agyId = "acct_000000000002";
+    const observedAt = new Date().toISOString();
+    const reset = Math.floor(Date.now() / 1000) + 3600;
+    const original = await requestJson(fixture.base, "/api/status");
+    const agyAccount = {
+      id: agyId, provider: "antigravity", label: "Synthetic Antigravity", enabled: false, isSelected: true,
+      auth: { loggedIn: true, credentialPresent: true, authIssue: false, detail: "Signed in to Antigravity" },
+      appServer: { running: false }, settings: {}, effectiveSettings: { scheduleTimes: ["06:00", "11:00", "16:00", "21:00"], promptTemplate: "Scheduled Antigravity window ping at {{local_time}}.", model: "" },
+      thread: { threadId: "synthetic-agy-session" }, quotaStatus: { live: true, observedAt },
+      dashboard: { rateLimits: {
+        limitId: "gemini",
+        planType: "Gemini Models",
+        primary: { usedPercent: 5, resetsAt: reset, windowDurationMins: 300 },
+        secondary: { usedPercent: 14, resetsAt: reset + 86400, windowDurationMins: 10080 },
+        updatedAt: observedAt
+      } }
+    };
+    await page.route(`**/api/usage-history?accountId=${agyId}*`, route => route.fulfill({
+      json: { accountId: agyId, samples: [], baseline: null, observedAt: {}, polling: { intervalMs: 1200000 } }
+    }));
+    await page.route(`**/api/models?accountId=${agyId}*`, route => route.fulfill({
+      json: {
+        accountId: agyId,
+        recommendedModel: "gemini-4-hydrogen-low",
+        data: [
+          { model: "gemini-4-hydrogen-low", displayName: "Gemini 4 Hydrogen (Low)", pool: "gemini" },
+          { model: "claude-sonnet-5-5-low", displayName: "Claude Sonnet 5.5 (Low)", pool: "3p" }
+        ]
+      }
+    }));
+    const agyStatus = () => ({
+      ...original, antigravityAvailable: true, selectedAccountId: agyId, selectedAccount: agyAccount,
+      accounts: [...original.accounts, agyAccount], auth: agyAccount.auth,
+      appServer: agyAccount.appServer, thread: agyAccount.thread, dashboard: agyAccount.dashboard
+    });
+    let browserLogin = { accountId: agyId, provider: "antigravity", status: "none" };
+    const authUrl = new URL("https://accounts.google.com/o/oauth2/auth");
+    authUrl.search = new URLSearchParams({
+      response_type: "code",
+      redirect_uri: "https://antigravity.google/oauth-callback",
+      code_challenge_method: "S256",
+      code_challenge: "c".repeat(43),
+      state: "s".repeat(32)
+    });
+    await page.route("**/api/auth/antigravity/current?*", route => route.fulfill({ json: browserLogin }));
+    await page.route("**/api/auth/antigravity/start", route => {
+      browserLogin = { accountId: agyId, provider: "antigravity", id: "synthetic-agy-login", status: "running", phase: "authorize", url: authUrl.href };
+      return route.fulfill({ json: browserLogin });
+    });
+    await page.route("**/api/auth/antigravity/cancel", route => {
+      browserLogin = { ...browserLogin, status: "cancelled", url: "" };
+      return route.fulfill({ json: browserLogin });
+    });
+    await page.route("**/api/auth/antigravity/code", route => {
+      assert.equal(route.request().postDataJSON().code, "synthetic-google-code");
+      assert.equal(route.request().postDataJSON().sessionId, "synthetic-agy-login");
+      browserLogin = { ...browserLogin, status: "completed", phase: "ready", url: "" };
+      agyAccount.auth.loggedIn = true;
+      return route.fulfill({ json: browserLogin });
+    });
+    await page.route("**/api/status", route => route.fulfill({ json: agyStatus() }));
+    await page.goto(fixture.base, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => document.querySelector("#accountSelect").value === "acct_000000000002");
+    await navigate(page, "account");
+    assert.equal(await page.locator("#accountSelect option:checked").textContent(), "Synthetic Antigravity · Antigravity");
+    assert.equal(await page.locator("#windowUsageLabel").textContent(), "95% remaining");
+    assert.match(await page.locator("#claudeWeeklyUsage").textContent(), /86% remaining/);
+    assert.equal(await page.locator("#windowPlan").textContent(), "Gemini Models");
+    assert.equal(await page.locator("#accountResetCredits").isVisible(), false);
+    await page.locator("#editAccountRunSettingsBtn").click();
+    assert.equal(await page.locator("#accountModelInput").isVisible(), true);
+    assert.equal(await page.locator("#accountWorkspaceInput").isVisible(), false);
+    await page.waitForFunction(() => [...document.querySelector("#accountModelInput").options].some(opt => opt.value === "gemini-4-hydrogen-low"));
+    await page.locator("#closeAccountRunSettingsBtn").click();
+    agyAccount.auth.loggedIn = false;
+    await page.locator("#refreshBtn").click();
+    await page.waitForFunction(() => document.querySelector("#deviceLoginBtn").textContent === "Sign in");
+    await page.locator("#deviceLoginBtn").click();
+    await page.locator("#claudeLoginSteps").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#claudeLoginLink").getAttribute("href"), authUrl.href);
+    assert.match(await page.locator("#claudeLoginLink").textContent(), /Continue to Google/);
+    await page.locator("#cancelClaudeLoginBtn").click();
+    await page.waitForFunction(() => document.querySelector("#claudeLoginStatus").textContent === "Cancelled");
+    await page.locator("#deviceLoginBtn").click();
+    await page.locator("#claudeLoginCode").fill("synthetic-google-code");
+    await page.locator("#completeClaudeLoginBtn").click();
+    await page.waitForFunction(() => document.querySelector("#claudeLoginStatus").textContent === "Connected");
+    assert.equal(await page.locator("#claudeLoginCode").inputValue(), "");
+    assert.equal(await page.evaluate(() => JSON.stringify({ ...localStorage }).includes("synthetic-google-code")), false);
     await assertNoPageErrors(page, pageErrors);
   } finally {
     await page.close();

@@ -61,13 +61,17 @@ export function parseClaudeUsage(screen, now = Date.now()) {
   if (cached || limited) throw new ClaudeError(limited ? "quota-limited" : "quota-stale", retryAt);
   if (/loading (?:plan|usage)|refreshing(?:…|\.\.\.)|failed to load usage|could not (?:fetch|load) usage/i.test(screen)) return null;
   const lines = screen.split("\n").map((line) => line.trim()).filter(Boolean);
+  let sessionInactive = false;
   const parseWindow = (label, duration) => {
     const index = lines.indexOf(label);
     if (index < 0) return null;
     if (lines.lastIndexOf(label) !== index) return undefined;
     const rows = lines.slice(index + 1, index + 5).filter((_, i, list) =>
       !list.slice(0, i + 1).some((row) => /^(?:Current session|Current week|Usage credits|Extra usage)/i.test(row)));
-    if (rows.some((row) => /^(?:no active session|no active usage window|no limit)$/i.test(row))) return null;
+    if (rows.some((row) => /^(?:no active session|no active usage window|no limit)$/i.test(row))) {
+      if (label === SESSION) sessionInactive = true;
+      return null;
+    }
     const percentages = rows.flatMap((row) => [...row.matchAll(/(?:^|\s)(\d{1,3}(?:\.\d+)?)% used\s*$/gi)]);
     const resets = rows.flatMap((row) => [...row.matchAll(/^Resets\s+(.+)$/gi)]);
     if (percentages.length !== 1 || resets.length !== 1) return undefined;
@@ -80,7 +84,7 @@ export function parseClaudeUsage(screen, now = Date.now()) {
   const secondary = parseWindow(WEEK, 10080);
   if (primary === undefined || secondary === undefined || (!primary && !secondary)) return null;
   const extraUsage = parseClaudeExtraUsage(screen, now);
-  return { primary, secondary, ...(extraUsage ? { extraUsage } : {}) };
+  return { primary, secondary, ...(sessionInactive ? { sessionInactive } : {}), ...(extraUsage ? { extraUsage } : {}) };
 }
 
 export function readClaudeUsage({ spawnTerminal, signal, timeoutMs = CLAUDE_USAGE_TIMEOUT_MS }) {
